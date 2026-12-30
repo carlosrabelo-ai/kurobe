@@ -1,6 +1,7 @@
 use kurobe::sensors::mock::mock_snapshot;
 use kurobe::sensors::procfs::{
-    CpuLoadSampler, CpuTimes, ProcStat, parse_cpuinfo_mhz, parse_cpuinfo_name, parse_proc_stat,
+    CpuLoadSampler, CpuTimes, MemInfo, ProcStat, memory_metrics, parse_cpuinfo_mhz,
+    parse_cpuinfo_name, parse_meminfo, parse_proc_stat,
 };
 use kurobe::sensors::{
     DiskMetrics, KNOWN_KEYS, MetricValue, NetworkMetrics, Snapshot, SystemMetrics, bytes_to_gib,
@@ -403,4 +404,74 @@ cpu MHz : 1800.0
         parse_cpuinfo_mhz("processor : 0\nmodel name : No MHz\n"),
         None
     );
+}
+
+#[test]
+fn parse_meminfo_reads_kib_and_available_fallback() {
+    let fixture = "\
+MemTotal:       16384000 kB
+MemFree:         1048576 kB
+MemAvailable:    8388608 kB
+Buffers:          262144 kB
+Cached:          2097152 kB
+SwapTotal:       2097152 kB
+SwapFree:        1048576 kB
+";
+    let info = parse_meminfo(fixture).unwrap();
+    assert_eq!(
+        info,
+        MemInfo {
+            total_bytes: 16_777_216_000,
+            available_bytes: 8_589_934_592,
+            swap_total_bytes: 2_147_483_648,
+            swap_free_bytes: 1_073_741_824,
+        }
+    );
+
+    let fallback = parse_meminfo(
+        "\
+MemTotal: 1024 kB
+MemFree: 100 kB
+Buffers: 50 kB
+Cached: 200 kB
+",
+    )
+    .unwrap();
+    assert_eq!(
+        fallback,
+        MemInfo {
+            total_bytes: 1_048_576,
+            available_bytes: 358_400,
+            swap_total_bytes: 0,
+            swap_free_bytes: 0,
+        }
+    );
+
+    let error = parse_meminfo("MemFree: 100 kB\n").unwrap_err();
+    assert_eq!(error, "missing MemTotal in /proc/meminfo");
+    let error = parse_meminfo("MemTotal: lots kB\n").unwrap_err();
+    assert_eq!(error, "invalid /proc/meminfo line: MemTotal: lots kB");
+}
+
+#[test]
+fn memory_metrics_pct_calculation() {
+    let metrics = memory_metrics(&MemInfo {
+        total_bytes: 1000,
+        available_bytes: 250,
+        swap_total_bytes: 200,
+        swap_free_bytes: 50,
+    });
+    assert_eq!(metrics.total_bytes, 1000);
+    assert_eq!(metrics.used_bytes, 750);
+    assert_eq!(metrics.avail_bytes, 250);
+    assert_eq!(metrics.pct, 75.0);
+    assert_eq!(metrics.swap_total_bytes, 200);
+    assert_eq!(metrics.swap_used_bytes, 150);
+    assert_eq!(metrics.swap_pct, 75.0);
+
+    let zero = memory_metrics(&MemInfo::default());
+    assert_eq!(zero.used_bytes, 0);
+    assert_eq!(zero.pct, 0.0);
+    assert_eq!(zero.swap_used_bytes, 0);
+    assert_eq!(zero.swap_pct, 0.0);
 }
