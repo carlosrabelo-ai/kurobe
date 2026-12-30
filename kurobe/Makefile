@@ -2,7 +2,7 @@ MAKEFLAGS += --no-print-directory
 
 .DEFAULT_GOAL := help
 
-.PHONY: build build-linux build-windows check fmt help lint quality run setup test
+.PHONY: build build-linux build-windows check fmt help install lint quality run setup test uninstall
 
 help: ## Show available targets
 	@echo "kurobe - Available targets"
@@ -40,3 +40,9 @@ fmt: ## Format with rustfmt
 
 quality: ## fmt + clippy + test
 	@../.make/quality.sh
+
+install: ## Install to ~/.local/bin (requires prior make build-linux)
+	@../.make/install.sh
+
+uninstall: ## Remove from ~/.local/bin (sudo only if needed)
+	@../.make/uninstall.sh
