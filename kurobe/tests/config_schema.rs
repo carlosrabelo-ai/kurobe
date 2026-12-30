@@ -4,7 +4,7 @@ use kurobe::config::load::{
     enforce_panel_rotation, load_config_file, validate_config_text, validate_home_page,
 };
 use kurobe::config::model::{AlertTint, Config, DisplaySection, NightMode, TimeOfDay, TintStyle};
-use kurobe::config::pages::{FormatToken, parse_format};
+use kurobe::config::pages::{CardKind, FormatToken, TextSpec, parse_format, parse_pages};
 use kurobe::tx::scheduler::{SlowConfig, TxMode};
 
 #[test]
@@ -430,4 +430,226 @@ fn format_token_grammar() {
         parse_format("a}}b"),
         vec![FormatToken::Literal("a}b".to_string())]
     );
+}
+
+#[test]
+fn text_spec_plain_and_fancy_parse() {
+    let yaml = "\
+pages:
+  - id: p
+    title: PLAIN
+    cards:
+      - kind: main
+        h: 92
+        title: \"Title {x}\"
+        big:
+          text: \"{cpu_load:.0f}%\"
+          value: cpu_load
+          color: heat
+          warn: 70.5
+          crit: 90
+";
+    let pages = parse_pages(yaml).unwrap();
+    assert_eq!(pages.pages.len(), 1);
+    let page = &pages.pages[0];
+    assert_eq!(page.id, "p");
+    assert_eq!(page.title, "PLAIN");
+    let card = &page.cards[0];
+    assert_eq!(card.title, Some(TextSpec::Plain("Title {x}".to_string())));
+    let CardKind::Main(main) = &card.kind else {
+        panic!("expected main card");
+    };
+    assert_eq!(
+        main.big,
+        Some(TextSpec::Fancy {
+            text: "{cpu_load:.0f}%".to_string(),
+            value: Some("cpu_load".to_string()),
+            color: Some("heat".to_string()),
+            warn: Some(70.5),
+            crit: Some(90.0),
+        })
+    );
+
+    let bad = "\
+pages:
+  - id: p
+    title: P
+    cards:
+      - kind: main
+        h: 92
+        big:
+          value: cpu_load
+";
+    let error = parse_pages(bad).unwrap_err();
+    assert!(
+        error.starts_with("page 'p': card 0: "),
+        "unexpected error: {error}"
+    );
+}
+
+#[test]
+fn pages_root_empty_duplicate_reserved_rejected() {
+    assert_eq!(
+        parse_pages("[]").unwrap_err(),
+        "root must be a mapping with a 'pages' list"
+    );
+    assert_eq!(
+        parse_pages("other: 1\n").unwrap_err(),
+        "root must be a mapping with a 'pages' list"
+    );
+    assert_eq!(
+        parse_pages("pages: []\n").unwrap_err(),
+        "pages list is empty"
+    );
+
+    let duplicate = "pages:\n  - id: p\n    title: A\n  - id: p\n    title: B\n";
+    assert_eq!(parse_pages(duplicate).unwrap_err(), "duplicate page id 'p'");
+    let reserved = "pages:\n  - id: next\n    title: A\n";
+    assert_eq!(
+        parse_pages(reserved).unwrap_err(),
+        "page id 'next' is reserved"
+    );
+    let reserved_prev = "pages:\n  - id: prev\n    title: A\n";
+    assert_eq!(
+        parse_pages(reserved_prev).unwrap_err(),
+        "page id 'prev' is reserved"
+    );
+    let bad_id = "pages:\n  - id: Bad\n    title: A\n";
+    assert_eq!(
+        parse_pages(bad_id).unwrap_err(),
+        "page 'Bad': id must match [a-z][a-z0-9_-]* (max 32)"
+    );
+    let missing_id = "pages:\n  - title: A\n";
+    assert_eq!(
+        parse_pages(missing_id).unwrap_err(),
+        "page '?': id must match [a-z][a-z0-9_-]* (max 32)"
+    );
+}
+
+#[test]
+fn pages_card_height_fit_validation() {
+    let too_tall = "\
+pages:
+  - id: p
+    title: A
+    cards:
+      - {kind: main, h: 100}
+      - {kind: main, h: 100}
+      - {kind: main, h: 100}
+";
+    assert_eq!(
+        parse_pages(too_tall).unwrap_err(),
+        "page 'p': cards do not fit the 288px area (have 316, max 288)"
+    );
+    let fits = "\
+pages:
+  - id: p
+    title: A
+    cards:
+      - {kind: main, h: 92}
+      - {kind: main, h: 88}
+      - {kind: main, h: 92}
+";
+    assert!(parse_pages(fits).is_ok());
+    let four = "\
+pages:
+  - id: p
+    title: A
+    cards:
+      - {kind: main, h: 40}
+      - {kind: main, h: 40}
+      - {kind: main, h: 40}
+      - {kind: main, h: 40}
+";
+    assert_eq!(
+        parse_pages(four).unwrap_err(),
+        "page 'p': at most 3 cards fit the layout"
+    );
+}
+
+#[test]
+fn pages_card_kind_field_constraints() {
+    let check = |yaml: &str, expected: &str| {
+        assert_eq!(parse_pages(yaml).unwrap_err(), expected, "yaml: {yaml}");
+    };
+    let main_both = "\
+pages:
+  - id: p
+    title: A
+    cards:
+      - {kind: main, h: 92, bar: {value: cpu_load}, bars: [{value: cpu_load}]}
+";
+    check(
+        main_both,
+        "page 'p': card 0: bar and bars cannot both be specified",
+    );
+    let stats_five = "\
+pages:
+  - id: p
+    title: A
+    cards:
+      - kind: stats
+        h: 88
+        items: [{label: A, text: A}, {label: B, text: B}, {label: C, text: C}, {label: D, text: D}, {label: E, text: E}]
+";
+    check(
+        stats_five,
+        "page 'p': card 0: stats items must contain 1..4 entries",
+    );
+    let list_both = "\
+pages:
+  - id: p
+    title: A
+    cards:
+      - {kind: list, h: 92, rows: [{label: R, text: T}], rows_from: proc_cpu, row: {label: R, text: T}}
+";
+    check(
+        list_both,
+        "page 'p': card 0: specify either rows or rows_from, not both",
+    );
+    let bad_slice = "\
+pages:
+  - id: p
+    title: A
+    cards:
+      - {kind: list, h: 92, rows_from: proc_cpu, slice: [3, 1], row: {label: R, text: T}}
+";
+    check(
+        bad_slice,
+        "page 'p': card 0: slice must contain two integers with from <= to",
+    );
+    let spark_missing = "\
+pages:
+  - id: p
+    title: A
+    cards:
+      - {kind: spark, h: 92}
+";
+    check(spark_missing, "page 'p': card 0: spark history is required");
+    let bad_arc = "\
+pages:
+  - id: p
+    title: A
+    ring:
+      arcs:
+        - {value: cpu_load, radius: 0, width: 1}
+";
+    check(bad_arc, "page 'p': ring: arc radius must be 1..=200");
+    let bad_big_px = "\
+pages:
+  - id: p
+    title: A
+    ring:
+      center:
+        big_px: 100
+";
+    check(bad_big_px, "page 'p': ring: center big_px must be 7..=70");
+    let unknown = "\
+pages:
+  - id: p
+    title: A
+    cards:
+      - {kind: weird, h: 92}
+";
+    check(unknown, "page 'p': card 0: unknown kind 'weird'");
 }
