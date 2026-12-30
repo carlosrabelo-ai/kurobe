@@ -1,6 +1,7 @@
+use kurobe::sensors::mock::mock_snapshot;
 use kurobe::sensors::{
-    DiskMetrics, MetricValue, NetworkMetrics, Snapshot, SystemMetrics, bytes_to_gib, format_rate,
-    format_uptime,
+    DiskMetrics, KNOWN_KEYS, MetricValue, NetworkMetrics, Snapshot, SystemMetrics, bytes_to_gib,
+    format_rate, format_uptime,
 };
 
 fn object_field<'a>(value: &'a MetricValue, key: &str) -> Option<&'a MetricValue> {
@@ -154,4 +155,128 @@ fn unknown_key_and_invalid_timestamp_are_unavailable() {
     assert_eq!(snapshot.get("time"), MetricValue::Unavailable);
     assert_eq!(snapshot.get("time_s"), MetricValue::Unavailable);
     assert_eq!(snapshot.get("date"), MetricValue::Unavailable);
+}
+
+#[test]
+fn known_keys_are_all_resolvable() {
+    let snapshot = mock_snapshot(0);
+    for key in KNOWN_KEYS {
+        let value = snapshot.get(key);
+        assert_ne!(value, MetricValue::Unavailable, "key {key} was Unavailable");
+        match *key {
+            "cpu_name" | "gpu_name" | "net_iface" | "net_ip" | "net_down_str" | "net_up_str"
+            | "time" | "time_s" | "date" | "uptime_str" => {
+                assert!(matches!(value, MetricValue::Str(_)), "key {key}");
+            }
+            "cpu_threads" | "disks" | "disk_temps" | "net_down_hist" | "net_up_hist"
+            | "proc_cpu" | "proc_mem" => {
+                assert!(matches!(value, MetricValue::List(_)), "key {key}");
+            }
+            "disk_count" | "net_speed" | "uptime" | "sys_procs" => {
+                assert!(matches!(value, MetricValue::Int(_)), "key {key}");
+            }
+            _ => {
+                assert!(matches!(value, MetricValue::Float(_)), "key {key}");
+            }
+        }
+    }
+}
+
+#[test]
+fn mock_snapshot_is_deterministic_and_complete() {
+    let first = mock_snapshot(12);
+    let second = mock_snapshot(12);
+    assert_eq!(first, second);
+    assert_ne!(first, mock_snapshot(13));
+    assert_eq!(first.captured_at_ms, 12_000);
+    assert_eq!(first.cpu.name, "Mock CPU");
+    assert_eq!(first.cpu.threads.len(), 16);
+    assert!(first.cpu.temp_c.is_some());
+    assert!(first.cpu.temp_max_c.is_some());
+    assert!(first.cpu.clock_ghz.is_some());
+    assert!(first.cpu.power_w.is_some());
+
+    let gpu = first.gpu.as_ref().expect("mock snapshot includes gpu");
+    assert_eq!(gpu.name, "Mock GPU");
+    assert!(gpu.load_pct.is_some());
+    assert!(gpu.temp_c.is_some());
+    assert!(gpu.vram_used_gib.is_some());
+    assert_eq!(gpu.vram_total_gib, Some(8.0));
+    assert!(gpu.vram_pct.is_some());
+    assert!(gpu.power_w.is_some());
+    assert!(gpu.clock_mhz.is_some());
+
+    assert_eq!(first.memory.total_bytes, 32u64 << 30);
+    assert_eq!(first.memory.swap_total_bytes, 8u64 << 30);
+    assert!(first.memory.swap_used_bytes > 0);
+    assert_eq!(first.disks.len(), 2);
+    assert_eq!(first.disks[0].name, "nvme0n1");
+    assert_eq!(first.disks[1].name, "sda");
+    assert_eq!(first.network.iface, "mock0");
+    assert!(first.network.ip.is_some());
+    assert_eq!(first.network.speed_mbps, Some(1000));
+    assert_eq!(first.network.down_hist.len(), 60);
+    assert_eq!(first.network.up_hist.len(), 60);
+    assert_eq!(first.system.procs, 200);
+    assert_eq!(first.system.proc_cpu.len(), 3);
+    assert_eq!(first.system.proc_mem.len(), 3);
+    assert!(!first.system.proc_cpu.is_empty());
+    assert!(!first.system.proc_mem.is_empty());
+}
+
+#[test]
+fn mock_percentages_stay_in_range() {
+    let in_range = |value: f64| (0.0..=100.0).contains(&value);
+    for frame in 0..=100u64 {
+        let snapshot = mock_snapshot(frame);
+        assert!(in_range(snapshot.cpu.load_pct));
+        assert!(snapshot.cpu.threads.iter().all(|&value| in_range(value)));
+        let gpu = snapshot.gpu.as_ref().unwrap();
+        assert!(in_range(gpu.load_pct.unwrap()));
+        assert!(in_range(gpu.vram_pct.unwrap()));
+        assert!(in_range(snapshot.memory.pct));
+        assert!(in_range(snapshot.memory.swap_pct));
+        assert!(snapshot.disks.iter().all(|disk| in_range(disk.used_pct)));
+    }
+}
+
+#[test]
+fn mock_time_keys_have_expected_shape() {
+    let snapshot = mock_snapshot(0);
+    let MetricValue::Str(time) = snapshot.get("time") else {
+        panic!("time must be a string");
+    };
+    assert_eq!(time.len(), 5);
+    assert_eq!(time.as_bytes()[2], b':');
+
+    let MetricValue::Str(time_s) = snapshot.get("time_s") else {
+        panic!("time_s must be a string");
+    };
+    assert_eq!(time_s.len(), 8);
+    assert_eq!(time_s.as_bytes()[2], b':');
+    assert_eq!(time_s.as_bytes()[5], b':');
+
+    let MetricValue::Str(date) = snapshot.get("date") else {
+        panic!("date must be a string");
+    };
+    assert_eq!(date.len(), 10);
+    assert_eq!(date.as_bytes()[4], b'-');
+    assert_eq!(date.as_bytes()[7], b'-');
+}
+
+#[test]
+fn missing_gpu_keys_are_unavailable() {
+    let snapshot = Snapshot {
+        gpu: None,
+        ..Snapshot::default()
+    };
+    let gpu_keys: Vec<&str> = KNOWN_KEYS
+        .iter()
+        .copied()
+        .filter(|key| key.starts_with("gpu_"))
+        .collect();
+    assert_eq!(gpu_keys.len(), 8);
+    for key in gpu_keys {
+        assert_eq!(snapshot.get(key), MetricValue::Unavailable, "key {key}");
+    }
 }
