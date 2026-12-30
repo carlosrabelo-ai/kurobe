@@ -1,4 +1,5 @@
 use crate::config::model::{AwayConfig, LayoutConfig};
+use crate::display::transport::SerialTransport;
 use crate::gfx::canvas::Canvas;
 use crate::gfx::rgb565::Rgb565Frame;
 use crate::gfx::rotate::Rotation;
@@ -8,6 +9,8 @@ use crate::render::pages::{
 };
 use crate::render::text::{TextAlign, draw_text, text_height, text_width};
 use crate::render::theme::Theme;
+use crate::tx::scheduler::TxConfig;
+use crate::tx::transmitter::{TransmitError, Transmitter, TxStats};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AwayReason {
@@ -123,4 +126,17 @@ pub fn away_frame(
     }
     let canvas = render_away(cfg, reason, theme, layout, images);
     Some(Rgb565Frame::from_canvas(&canvas, rotation))
+}
+
+pub fn send_away_critical<T: SerialTransport>(
+    transmitter: &mut Transmitter<T>,
+    frame: Option<Rgb565Frame>,
+    cfg: &TxConfig,
+) -> Result<Option<TxStats>, TransmitError> {
+    let Some(frame) = frame else {
+        return Ok(None);
+    };
+    transmitter.submit_frame(frame, true);
+    let stats = transmitter.run_cycle(cfg)?;
+    Ok(Some(stats))
 }

@@ -1,16 +1,26 @@
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::Duration;
+
 use kurobe::config::model::{AwayConfig, Config, LayoutConfig, NightConfig, NightMode, TimeOfDay};
+use kurobe::display::transport::{SerialError, SerialTransport};
+use kurobe::display::{Display, DisplayConfig};
 use kurobe::gfx::canvas::Rgba;
 use kurobe::gfx::png::write_png;
 use kurobe::gfx::rotate::Rotation;
 use kurobe::render::pages::ImageCache;
 use kurobe::render::theme::Theme;
 use kurobe::runtime::away::{
-    AwayReason, ShutdownSignalKind, away_frame, render_away, shutdown_signal_reason,
+    AwayReason, ShutdownSignalKind, away_frame, render_away, send_away_critical,
+    shutdown_signal_reason,
 };
 use kurobe::runtime::schedule::{
     NightEffect, PowerCommand, PowerController, PowerInput, night_active, night_effect,
     validate_night_window,
 };
+use kurobe::tx::scheduler::TxConfig;
+use kurobe::tx::transmitter::Transmitter;
 
 fn time(hour: u8, minute: u8) -> TimeOfDay {
     TimeOfDay { hour, minute }
@@ -353,4 +363,137 @@ fn shutdown_signal_reason_maps_all_kinds() {
     assert_eq!(AwayReason::Lock.subtitle(), "screen locked");
     assert_eq!(AwayReason::Sleep.subtitle(), "sleeping");
     assert_eq!(AwayReason::Shutdown.subtitle(), "shutting down");
+}
+
+#[derive(Default)]
+struct AwayMockState {
+    writes: Vec<Vec<u8>>,
+    flush_calls: usize,
+}
+
+struct AwayMock {
+    state: Rc<RefCell<AwayMockState>>,
+}
+
+impl AwayMock {
+    fn new() -> (Self, Rc<RefCell<AwayMockState>>) {
+        let state = Rc::new(RefCell::new(AwayMockState::default()));
+        (
+            Self {
+                state: Rc::clone(&state),
+            },
+            state,
+        )
+    }
+}
+
+impl SerialTransport for AwayMock {
+    fn write(&mut self, buf: &[u8]) -> Result<usize, SerialError> {
+        self.state.borrow_mut().writes.push(buf.to_vec());
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> Result<(), SerialError> {
+        self.state.borrow_mut().flush_calls += 1;
+        Ok(())
+    }
+
+    fn reset_input(&mut self) -> Result<(), SerialError> {
+        Ok(())
+    }
+
+    fn read_timeout(&mut self, _timeout: Duration) -> Result<Vec<u8>, SerialError> {
+        Ok(Vec::new())
+    }
+}
+
+fn fast_display(mock: AwayMock) -> Display<AwayMock> {
+    Display::new(
+        mock,
+        DisplayConfig {
+            delays: false,
+            ..DisplayConfig::default()
+        },
+        false,
+    )
+}
+
+#[test]
+fn away_frame_critical_send_bypasses_budget() {
+    let mut images = ImageCache::new();
+    let frame = away_frame(
+        &AwayConfig::default(),
+        AwayReason::Shutdown,
+        &Theme::default(),
+        &LayoutConfig::default(),
+        Rotation::Deg90,
+        &mut images,
+    )
+    .unwrap();
+    let (mock, state) = AwayMock::new();
+    let mut transmitter = Transmitter::connect(fast_display(mock), 50).unwrap();
+    state.borrow_mut().writes.clear();
+    let flush_before = state.borrow().flush_calls;
+    let config = TxConfig {
+        budget_bytes: 1024,
+        ..TxConfig::default()
+    };
+    let stats = send_away_critical(&mut transmitter, Some(frame), &config)
+        .unwrap()
+        .unwrap();
+    assert_eq!(stats.critical, 1);
+    assert_eq!(stats.budget, 0);
+    assert_eq!(stats.payload_bytes, 307_200);
+    assert_eq!(stats.rects, 12);
+    assert_eq!(stats.pending_bytes, 0);
+    let state = state.borrow();
+    assert_eq!(
+        state
+            .writes
+            .iter()
+            .filter(|write| write.len() == 6 && write[5] == 197)
+            .count(),
+        12
+    );
+    let payload_total: usize = state
+        .writes
+        .iter()
+        .filter(|write| write.len() != 6)
+        .map(|write| write.len())
+        .sum();
+    assert_eq!(payload_total, 307_200);
+    assert_eq!(state.flush_calls - flush_before, 1);
+}
+
+#[test]
+fn shutdown_without_away_still_clean() {
+    let disabled = AwayConfig {
+        enabled: false,
+        ..AwayConfig::default()
+    };
+    let theme = Theme {
+        background: Some(PathBuf::from("/missing/away.png")),
+        ..Theme::default()
+    };
+    let mut images = ImageCache::new();
+    let frame = away_frame(
+        &disabled,
+        AwayReason::Shutdown,
+        &theme,
+        &LayoutConfig::default(),
+        Rotation::Deg90,
+        &mut images,
+    );
+    assert!(frame.is_none());
+    assert!(images.warnings().is_empty());
+
+    let (mock, state) = AwayMock::new();
+    let mut transmitter = Transmitter::connect(fast_display(mock), 50).unwrap();
+    state.borrow_mut().writes.clear();
+    let flush_before = state.borrow().flush_calls;
+    let result = send_away_critical(&mut transmitter, frame, &TxConfig::default()).unwrap();
+    assert_eq!(result, None);
+    let state = state.borrow();
+    assert!(state.writes.is_empty());
+    assert_eq!(state.flush_calls, flush_before);
 }
