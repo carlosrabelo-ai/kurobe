@@ -2,7 +2,7 @@ MAKEFLAGS += --no-print-directory
 
 .DEFAULT_GOAL := help
 
-.PHONY: build build-linux build-windows check help run setup test
+.PHONY: build build-linux build-windows check fmt help lint quality run setup test
 
 help: ## Show available targets
 	@$(MAKE) -C kurobe help
@@ -27,3 +27,12 @@ test: ## Run cargo test
 
 check: ## Type-check with cargo check
 	@$(MAKE) -C kurobe check
+
+lint: ## Run clippy
+	@$(MAKE) -C kurobe lint
+
+fmt: ## Format with rustfmt
+	@$(MAKE) -C kurobe fmt
+
+quality: ## fmt + clippy + test
+	@$(MAKE) -C kurobe quality
