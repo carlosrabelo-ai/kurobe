@@ -15,6 +15,7 @@ use kurobe::runtime::away::{
     AwayReason, ShutdownSignalKind, away_frame, render_away, send_away_critical,
     shutdown_signal_reason,
 };
+use kurobe::runtime::logind::{LogindError, LogindEvent, map_logind_signal};
 use kurobe::runtime::schedule::{
     NightEffect, PowerCommand, PowerController, PowerInput, night_active, night_effect,
     validate_night_window,
@@ -496,4 +497,62 @@ fn shutdown_without_away_still_clean() {
     let state = state.borrow();
     assert!(state.writes.is_empty());
     assert_eq!(state.flush_calls, flush_before);
+}
+
+#[test]
+fn logind_signal_mapping() {
+    assert_eq!(
+        map_logind_signal(
+            "org.freedesktop.login1.Manager",
+            "PrepareForSleep",
+            Some(true)
+        ),
+        Some(LogindEvent::Sleep)
+    );
+    assert_eq!(
+        map_logind_signal(
+            "org.freedesktop.login1.Manager",
+            "PrepareForSleep",
+            Some(false)
+        ),
+        Some(LogindEvent::Resume)
+    );
+    assert_eq!(
+        map_logind_signal(
+            "org.freedesktop.login1.Manager",
+            "PrepareForShutdown",
+            Some(true)
+        ),
+        Some(LogindEvent::Shutdown)
+    );
+    assert_eq!(
+        map_logind_signal(
+            "org.freedesktop.login1.Manager",
+            "PrepareForShutdown",
+            Some(false)
+        ),
+        None
+    );
+    assert_eq!(
+        map_logind_signal("org.freedesktop.login1.Manager", "PrepareForShutdown", None),
+        None
+    );
+    assert_eq!(
+        map_logind_signal("org.freedesktop.login1.Session", "Lock", None),
+        Some(LogindEvent::Lock)
+    );
+    assert_eq!(
+        map_logind_signal("org.freedesktop.login1.Session", "Unlock", Some(true)),
+        Some(LogindEvent::Unlock)
+    );
+    assert_eq!(map_logind_signal("org.example.Other", "Lock", None), None);
+    assert_eq!(
+        map_logind_signal("org.freedesktop.login1.Session", "Other", None),
+        None
+    );
+    let error = LogindError("no system bus".to_string());
+    assert_eq!(
+        error.to_string(),
+        "logind: no system bus; continuing with signals only"
+    );
 }
