@@ -110,3 +110,69 @@ pub fn decode_header(bytes: [u8; 6]) -> Header {
         ey,
     }
 }
+
+pub fn hello_packet() -> [u8; 6] {
+    [HELLO; 6]
+}
+
+pub fn command_packet(cmd: u8) -> [u8; 6] {
+    [0, 0, 0, 0, 0, cmd]
+}
+
+pub fn brightness_raw(percent: u8) -> Result<u8, ProtocolError> {
+    if percent > 100 {
+        return Err(ProtocolError::BrightnessOutOfRange(percent));
+    }
+    Ok((255.0 - f64::from(percent) * 2.55).round() as u8)
+}
+
+pub fn encode_set_brightness_raw(raw: u8) -> [u8; 6] {
+    encode_header(Header {
+        cmd: SET_BRIGHTNESS,
+        x: u16::from(raw),
+        y: 0,
+        ex: 0,
+        ey: 0,
+    })
+    .expect("raw brightness fits coordinate range")
+}
+
+pub fn encode_set_brightness_percent(percent: u8) -> Result<[u8; 6], ProtocolError> {
+    let raw = brightness_raw(percent)?;
+    Ok(encode_set_brightness_raw(raw))
+}
+
+pub fn encode_orientation(
+    orientation: u8,
+    width: u16,
+    height: u16,
+) -> Result<[u8; 16], ProtocolError> {
+    if orientation > 3 {
+        return Err(ProtocolError::OrientationOutOfRange(orientation));
+    }
+    if width == 0 {
+        return Err(ProtocolError::DimensionOutOfRange {
+            axis: "width",
+            value: width,
+        });
+    }
+    if height == 0 {
+        return Err(ProtocolError::DimensionOutOfRange {
+            axis: "height",
+            value: height,
+        });
+    }
+    let header = encode_header(Header {
+        cmd: SET_ORIENTATION,
+        x: 0,
+        y: 0,
+        ex: 0,
+        ey: 0,
+    })?;
+    let mut packet = [0u8; 16];
+    packet[..6].copy_from_slice(&header);
+    packet[6] = orientation + 100;
+    packet[7..9].copy_from_slice(&width.to_be_bytes());
+    packet[9..11].copy_from_slice(&height.to_be_bytes());
+    Ok(packet)
+}
