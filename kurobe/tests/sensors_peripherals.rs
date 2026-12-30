@@ -1,6 +1,10 @@
 use std::path::PathBuf;
 
+use kurobe::sensors::GpuMetrics;
 use kurobe::sensors::disks::{RawDisk, build_disk_metrics, parent_block_device, parse_block_temp};
+#[cfg(target_os = "linux")]
+use kurobe::sensors::gpu::read_amd_gpu;
+use kurobe::sensors::gpu::read_gpu;
 use kurobe::sensors::hwmon::{
     HwmonDevice, HwmonTemp, cpu_clock_from_sysfs, cpu_temp_and_power, discover_hwmon,
     parse_freq_input, parse_power_input, parse_temp_input, resolve_cpu_clock,
@@ -480,4 +484,48 @@ fn network_rate_sampler_delta_history_and_limit() {
     );
     assert_eq!(stalled.down_bps, 0.0);
     assert_eq!(stalled.up_bps, 0.0);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn amd_gpu_fixture_metrics() {
+    use std::fs;
+
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path();
+    let device = root.join("class/drm/card0/device");
+    fs::create_dir_all(device.join("hwmon/hwmon0")).unwrap();
+    fs::write(device.join("gpu_busy_percent"), "37\n").unwrap();
+    fs::write(device.join("mem_info_vram_used"), "4294967296\n").unwrap();
+    fs::write(device.join("mem_info_vram_total"), "8589934592\n").unwrap();
+    fs::write(device.join("hwmon/hwmon0/temp1_input"), "55000\n").unwrap();
+    fs::write(device.join("hwmon/hwmon0/power1_average"), "120000000\n").unwrap();
+    fs::write(device.join("hwmon/hwmon0/freq1_input"), "1800000000\n").unwrap();
+    fs::write(device.join("uevent"), "DRIVER=amdgpu\n").unwrap();
+    assert_eq!(
+        read_amd_gpu(root),
+        Some(GpuMetrics {
+            name: "amdgpu".to_string(),
+            load_pct: Some(37.0),
+            temp_c: Some(55.0),
+            vram_used_gib: Some(4.0),
+            vram_total_gib: Some(8.0),
+            vram_pct: Some(50.0),
+            power_w: Some(120.0),
+            clock_mhz: Some(1800.0),
+        })
+    );
+
+    let empty = tempfile::tempdir().unwrap();
+    let device = empty.path().join("class/drm/card0/device");
+    fs::create_dir_all(&device).unwrap();
+    fs::write(device.join("gpu_busy_percent"), "bad\n").unwrap();
+    fs::write(device.join("uevent"), "DRIVER=amdgpu\n").unwrap();
+    assert_eq!(read_amd_gpu(empty.path()), None);
+}
+
+#[test]
+fn gpu_missing_returns_none() {
+    let fixture = tempfile::tempdir().unwrap();
+    assert_eq!(read_gpu(fixture.path()), None);
 }

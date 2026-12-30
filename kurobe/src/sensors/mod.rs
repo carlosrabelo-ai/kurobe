@@ -1,4 +1,5 @@
 pub mod disks;
+pub mod gpu;
 pub mod hwmon;
 pub mod mock;
 pub mod network;
