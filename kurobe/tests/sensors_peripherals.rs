@@ -14,6 +14,9 @@ use kurobe::sensors::network::{
     NetIfaceRaw, NetworkRateSampler, choose_interface, is_virtual_interface, list_interfaces,
     read_interface,
 };
+#[cfg(target_os = "windows")]
+use kurobe::sensors::windows::WindowsCollector;
+use kurobe::sensors::windows::windows_disk_metrics;
 
 fn temp(label: Option<&str>, c: f64) -> HwmonTemp {
     HwmonTemp {
@@ -602,4 +605,61 @@ fn linux_collector_live_invariants() {
     assert!(second.memory.pct.is_finite());
     assert!(second.system.load_avg.iter().all(|value| value.is_finite()));
     assert!(second.system.now_unix > 0);
+}
+
+#[test]
+fn windows_disk_metrics_sort_cap_and_pct() {
+    let mut entries = Vec::new();
+    for index in (1..=18).rev() {
+        entries.push((format!("disk{index:02}"), 100, 40));
+    }
+    entries.push(("disk00".to_string(), 1000, 250));
+    entries.push(("disk01".to_string(), 999, 0));
+    entries.push(("zzz".to_string(), 100, 10));
+    let metrics = windows_disk_metrics(&entries);
+    assert_eq!(metrics.len(), 16);
+    assert_eq!(metrics[0].name, "disk00");
+    assert_eq!(metrics[0].total_bytes, 1000);
+    assert_eq!(metrics[0].used_bytes, 750);
+    assert_eq!(metrics[0].used_pct, 75.0);
+    assert_eq!(metrics[0].temp_c, None);
+    assert_eq!(metrics[1].name, "disk01");
+    assert_eq!(metrics[1].total_bytes, 100);
+    assert_eq!(metrics[1].used_bytes, 60);
+    assert_eq!(metrics[1].used_pct, 60.0);
+    assert_eq!(metrics[15].name, "disk15");
+    assert!(metrics.iter().all(|metric| metric.temp_c.is_none()));
+    assert!(
+        metrics
+            .iter()
+            .all(|metric| metric.name != "disk16" && metric.name != "zzz")
+    );
+    assert!(
+        metrics
+            .iter()
+            .all(|metric| (0.0..=100.0).contains(&metric.used_pct))
+    );
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+fn windows_collector_live_invariants() {
+    let mut collector = WindowsCollector::new(PollConfig::default());
+    let first = collector.collect(1_000);
+    assert!(first.memory.total_bytes > 0);
+    assert!((0.0..=100.0).contains(&first.cpu.load_pct));
+    assert!(!first.cpu.threads.is_empty());
+    assert!(first.system.now_unix > 0);
+    assert_eq!(first.cpu.temp_c, None);
+    assert_eq!(first.cpu.power_w, None);
+
+    let second = collector.collect(2_000);
+    assert!(second.memory.total_bytes > 0);
+    assert!(second.cpu.load_pct.is_finite());
+    assert!((0.0..=100.0).contains(&second.cpu.load_pct));
+    assert!(!second.cpu.threads.is_empty());
+    assert!(second.cpu.threads.iter().all(|value| value.is_finite()));
+    assert!(second.system.now_unix > 0);
+    assert_eq!(second.cpu.temp_c, None);
+    assert_eq!(second.cpu.power_w, None);
 }

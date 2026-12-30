@@ -4,9 +4,11 @@ use std::path::Path;
 #[cfg(target_os = "linux")]
 use std::path::PathBuf;
 
+use crate::sensors::GpuMetrics;
+#[cfg(any(target_os = "linux", feature = "gpu-nvml"))]
+use crate::sensors::bytes_to_gib;
 #[cfg(target_os = "linux")]
 use crate::sensors::hwmon::{parse_freq_input, parse_power_input, parse_temp_input};
-use crate::sensors::{GpuMetrics, bytes_to_gib};
 
 #[cfg(target_os = "linux")]
 fn first_hwmon_value<F>(device: &Path, file_name: &str, parse: F) -> Option<f64>

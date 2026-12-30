@@ -5,6 +5,7 @@ pub mod linux;
 pub mod mock;
 pub mod network;
 pub mod procfs;
+pub mod windows;
 
 use chrono::{DateTime, Local, Utc};
 
