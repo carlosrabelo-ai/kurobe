@@ -1,4 +1,5 @@
 use kurobe::gfx::canvas::{Canvas, GfxError, Rgba};
+use kurobe::gfx::rgb565::{Rgb565Frame, rgb565_to_rgba, rgba_to_rgb565};
 use kurobe::gfx::rotate::Rotation;
 
 #[test]
@@ -164,4 +165,67 @@ fn rotation_rejects_invalid_degrees() {
     assert_eq!(Rotation::from_degrees(90).unwrap().degrees(), 90);
     assert_eq!(Rotation::from_degrees(180).unwrap().degrees(), 180);
     assert_eq!(Rotation::from_degrees(270).unwrap().degrees(), 270);
+}
+
+#[test]
+fn rgb565_reference_vectors_and_le_bytes() {
+    assert_eq!(rgba_to_rgb565(Rgba::rgb(255, 0, 0)), 0xF800);
+    assert_eq!(rgba_to_rgb565(Rgba::rgb(0, 255, 0)), 0x07E0);
+    assert_eq!(rgba_to_rgb565(Rgba::rgb(0, 0, 255)), 0x001F);
+    assert_eq!(rgba_to_rgb565(Rgba::rgb(255, 255, 255)), 0xFFFF);
+    assert_eq!(rgba_to_rgb565(Rgba::rgb(0, 0, 0)), 0x0000);
+    assert_eq!(rgb565_to_rgba(0xF800), Rgba::rgb(255, 0, 0));
+    assert_eq!(rgb565_to_rgba(0x07E0), Rgba::rgb(0, 255, 0));
+    assert_eq!(rgb565_to_rgba(0x001F), Rgba::rgb(0, 0, 255));
+    assert_eq!(rgb565_to_rgba(0xFFFF), Rgba::rgb(255, 255, 255));
+    assert_eq!(rgb565_to_rgba(0x0000), Rgba::rgb(0, 0, 0));
+
+    let one = |pixel: u16| Rgb565Frame {
+        width: 1,
+        height: 1,
+        pixels: vec![pixel],
+    };
+    assert_eq!(one(0xF800).as_le_bytes(), vec![0x00, 0xF8]);
+    assert_eq!(one(0x07E0).as_le_bytes(), vec![0xE0, 0x07]);
+    assert_eq!(one(0x001F).as_le_bytes(), vec![0x1F, 0x00]);
+}
+
+#[test]
+fn from_canvas_rotates_then_converts() {
+    let mut canvas = Canvas::new(480, 320, Rgba::rgb(0, 0, 0)).unwrap();
+    canvas.put_pixel(10, 20, Rgba::rgb(255, 0, 0));
+    canvas.put_pixel(100, 200, Rgba::rgb(0, 255, 0));
+    canvas.put_pixel(479, 319, Rgba::rgb(0, 0, 255));
+    let frame = Rgb565Frame::from_canvas(&canvas, Rotation::Deg90);
+    assert_eq!(frame.width, 320);
+    assert_eq!(frame.height, 480);
+    assert_eq!(frame.pixel(299, 10), Some(0xF800));
+    assert_eq!(frame.pixel(119, 100), Some(0x07E0));
+    assert_eq!(frame.pixel(0, 479), Some(0x001F));
+    assert_eq!(frame.pixel(0, 0), Some(0x0000));
+}
+
+#[test]
+fn frame_le_bytes_roundtrip_and_length_error() {
+    let frame = Rgb565Frame {
+        width: 2,
+        height: 2,
+        pixels: vec![0x1234, 0xABCD, 0x00FF, 0xF800],
+    };
+    let bytes = frame.as_le_bytes();
+    assert_eq!(bytes, vec![0x34, 0x12, 0xCD, 0xAB, 0xFF, 0x00, 0x00, 0xF8]);
+    assert_eq!(Rgb565Frame::from_le_bytes(2, 2, &bytes).unwrap(), frame);
+
+    let error = Rgb565Frame::from_le_bytes(2, 2, &bytes[..7]).unwrap_err();
+    assert_eq!(
+        error,
+        GfxError::InvalidFrame {
+            expected: 8,
+            got: 7
+        }
+    );
+    assert_eq!(
+        error.to_string(),
+        "rgb565 frame length mismatch: expected 8, got 7"
+    );
 }
