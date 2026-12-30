@@ -152,3 +152,36 @@ fn delta_percent(previous: &CpuTimes, current: &CpuTimes) -> f64 {
         (busy_delta as f64 / total_delta as f64 * 100.0).clamp(0.0, 100.0)
     }
 }
+
+pub fn parse_cpuinfo_name(input: &str) -> Option<String> {
+    for line in input.lines() {
+        let Some((key, value)) = line.split_once(':') else {
+            continue;
+        };
+        if key.trim() == "model name" {
+            let value = value.trim();
+            if !value.is_empty() {
+                return Some(value.to_string());
+            }
+        }
+    }
+    None
+}
+
+pub fn parse_cpuinfo_mhz(input: &str) -> Option<f64> {
+    let mut max_mhz: Option<f64> = None;
+    for line in input.lines() {
+        let Some((key, value)) = line.split_once(':') else {
+            continue;
+        };
+        if key.trim() != "cpu MHz" {
+            continue;
+        }
+        if let Ok(mhz) = value.trim().parse::<f64>()
+            && mhz.is_finite()
+        {
+            max_mhz = Some(max_mhz.map_or(mhz, |current| current.max(mhz)));
+        }
+    }
+    max_mhz.map(|mhz| mhz / 1000.0)
+}

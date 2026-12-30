@@ -1,5 +1,7 @@
 use kurobe::sensors::mock::mock_snapshot;
-use kurobe::sensors::procfs::{CpuLoadSampler, CpuTimes, ProcStat, parse_proc_stat};
+use kurobe::sensors::procfs::{
+    CpuLoadSampler, CpuTimes, ProcStat, parse_cpuinfo_mhz, parse_cpuinfo_name, parse_proc_stat,
+};
 use kurobe::sensors::{
     DiskMetrics, KNOWN_KEYS, MetricValue, NetworkMetrics, Snapshot, SystemMetrics, bytes_to_gib,
     format_rate, format_uptime,
@@ -365,4 +367,40 @@ fn cpu_load_sampler_first_sample_zero_then_delta() {
     let third = sampler.update(second_proc);
     assert_eq!(third.load_pct, 0.0);
     assert_eq!(third.threads, vec![0.0, 0.0, 0.0]);
+}
+
+#[test]
+fn parse_cpuinfo_name_first_nonempty_and_fallback() {
+    let fixture = "\
+processor\t: 0
+model name\t:
+model name\t:  AMD Ryzen 7
+vendor_id\t: AuthenticAMD
+model name\t: Second Name
+";
+    assert_eq!(parse_cpuinfo_name(fixture), Some("AMD Ryzen 7".to_string()));
+    assert_eq!(
+        parse_cpuinfo_name("processor : 0\nvendor_id : AuthenticAMD\n"),
+        None
+    );
+}
+
+#[test]
+fn parse_cpuinfo_mhz_max_across_cores_and_invalid_lines() {
+    let fixture = "\
+processor : 0
+cpu MHz\t\t: 2400.000
+processor : 1
+cpu MHz : 3650.5
+processor : 2
+cpu MHz : not-a-number
+processor : 3
+cpu MHz : 1800.0
+";
+    let mhz = parse_cpuinfo_mhz(fixture).expect("valid cpu MHz lines");
+    assert!((mhz - 3.6505).abs() < 1e-12);
+    assert_eq!(
+        parse_cpuinfo_mhz("processor : 0\nmodel name : No MHz\n"),
+        None
+    );
 }
