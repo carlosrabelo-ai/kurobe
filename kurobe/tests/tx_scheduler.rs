@@ -1,3 +1,8 @@
+use std::cell::RefCell;
+use std::rc::Rc;
+
+use kurobe::display::transport::{SerialError, SerialTransport};
+use kurobe::display::{Display, DisplayConfig, DisplayError};
 use kurobe::gfx::diff::Rect;
 use kurobe::gfx::rgb565::Rgb565Frame;
 use kurobe::tx::builder::{blocks_for, blocks_for_unlimited, full_frame_blocks};
@@ -5,6 +10,7 @@ use kurobe::tx::scheduler::{
     Block, Priority, SchedulerState, SlowConfig, TxConfig, TxMode, apply_sent_block,
     latency_estimate, plan_cycle, rect_bytes, split_to_fit, take, wire_bytes,
 };
+use kurobe::tx::transmitter::{TransmitError, Transmitter};
 
 #[test]
 fn tx_config_defaults_match_documented_values() {
@@ -897,4 +903,231 @@ fn apply_sent_block_copies_only_rect_region() {
             assert_eq!(sent.pixel(x, y), Some(expected));
         }
     }
+}
+
+#[derive(Default)]
+struct TxMockState {
+    writes: Vec<Vec<u8>>,
+    write_calls: usize,
+    fail_after_calls: Option<usize>,
+    total_written_bytes: usize,
+}
+
+struct TxMock {
+    state: Rc<RefCell<TxMockState>>,
+}
+
+impl TxMock {
+    fn new() -> (Self, Rc<RefCell<TxMockState>>) {
+        let state = Rc::new(RefCell::new(TxMockState::default()));
+        (
+            Self {
+                state: Rc::clone(&state),
+            },
+            state,
+        )
+    }
+}
+
+impl SerialTransport for TxMock {
+    fn write(&mut self, buf: &[u8]) -> Result<usize, SerialError> {
+        let mut state = self.state.borrow_mut();
+        if let Some(limit) = state.fail_after_calls
+            && state.write_calls >= limit
+        {
+            return Err(SerialError::Io("link down".to_string()));
+        }
+        state.writes.push(buf.to_vec());
+        state.write_calls += 1;
+        state.total_written_bytes += buf.len();
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> Result<(), SerialError> {
+        Ok(())
+    }
+
+    fn reset_input(&mut self) -> Result<(), SerialError> {
+        Ok(())
+    }
+
+    fn read_timeout(&mut self, _timeout: std::time::Duration) -> Result<Vec<u8>, SerialError> {
+        Ok(Vec::new())
+    }
+}
+
+fn tx_display(mock: TxMock) -> Display<TxMock> {
+    Display::new(
+        mock,
+        DisplayConfig {
+            delays: false,
+            ..DisplayConfig::default()
+        },
+        false,
+    )
+}
+
+#[test]
+fn transmitter_connect_and_first_cycle_sends_full_frame() {
+    let (mock, state) = TxMock::new();
+    let mut transmitter = Transmitter::connect(tx_display(mock), 50).unwrap();
+    assert!(transmitter.is_connected());
+    let mut desired = frame(320, 480, 0);
+    fill_rect_px(
+        &mut desired,
+        Rect {
+            x: 0,
+            y: 0,
+            w: 320,
+            h: 40,
+        },
+        0xF800,
+    );
+    transmitter.submit_frame(desired, false);
+    let stats = transmitter.run_cycle(&TxConfig::default()).unwrap();
+    assert_eq!(stats.budget, 0);
+    assert_eq!(stats.critical, 1);
+    assert_eq!(stats.cycles, 1);
+    assert_eq!(stats.rects, 12);
+    assert_eq!(stats.payload_bytes, 307_200);
+    assert_eq!(stats.sent_wire_bytes, 307_272);
+    assert_eq!(stats.pending_bytes, 0);
+
+    let state = state.borrow();
+    assert_eq!(state.writes.len(), 4 + 24);
+    let total: usize = state.writes[4..].iter().map(|write| write.len()).sum();
+    assert_eq!(total, 307_272);
+    for pair in state.writes[4..].chunks(2) {
+        assert_eq!(pair[0].len(), 6);
+        assert_eq!(pair[0][5], 197);
+        assert_eq!(pair[1].len(), 320 * 40 * 2);
+    }
+}
+
+#[test]
+fn transmitter_budget_never_exceeded_on_mock_serial() {
+    let (mock, state) = TxMock::new();
+    let mut transmitter = Transmitter::connect(tx_display(mock), 50).unwrap();
+    transmitter.submit_frame(frame(320, 480, 0), false);
+    let first = transmitter.run_cycle(&TxConfig::default()).unwrap();
+    assert_eq!(first.critical, 1);
+
+    let mut desired = frame(320, 480, 0);
+    fill_rect_px(
+        &mut desired,
+        Rect {
+            x: 0,
+            y: 0,
+            w: 320,
+            h: 20,
+        },
+        0xF800,
+    );
+    transmitter.submit_frame(desired, false);
+    let cfg = TxConfig {
+        budget_bytes: 1024,
+        refresh_band_px: 0,
+        ..TxConfig::default()
+    };
+    let mut pending = usize::MAX;
+    let mut final_stats = None;
+    for _ in 0..30 {
+        let before = state.borrow().total_written_bytes;
+        let stats = transmitter.run_cycle(&cfg).unwrap();
+        let after = state.borrow().total_written_bytes;
+        assert!(after - before <= 1024);
+        assert!(stats.used_ratio.unwrap() <= 1.0);
+        assert!(stats.pending_bytes <= pending);
+        pending = stats.pending_bytes;
+        final_stats = Some(stats);
+        if pending == 0 {
+            break;
+        }
+    }
+    assert_eq!(pending, 0);
+    assert!(final_stats.unwrap().cycles >= 2);
+
+    let before = state.borrow().total_written_bytes;
+    let idle = transmitter.run_cycle(&cfg).unwrap();
+    let after = state.borrow().total_written_bytes;
+    assert_eq!(after - before, 0);
+    assert_eq!(idle.sent_wire_bytes, 0);
+    assert_eq!(idle.pending_bytes, 0);
+}
+
+#[test]
+fn transmitter_link_loss_clears_sent_and_sets_needs_flood() {
+    let (mock, state) = TxMock::new();
+    state.borrow_mut().fail_after_calls = Some(4);
+    let mut transmitter = Transmitter::connect(tx_display(mock), 50).unwrap();
+    transmitter.submit_frame(frame(320, 480, 0), false);
+    let error = transmitter.run_cycle(&TxConfig::default()).unwrap_err();
+    assert!(
+        matches!(error, TransmitError::Display(DisplayError::LinkLost(_))),
+        "unexpected error: {error:?}"
+    );
+    assert!(!transmitter.is_connected());
+    assert!(transmitter.needs_flood());
+    assert!(transmitter.screen_off().is_err());
+    let error = transmitter.run_cycle(&TxConfig::default()).unwrap_err();
+    assert!(matches!(
+        error,
+        TransmitError::Display(DisplayError::NotConnected)
+    ));
+}
+
+#[test]
+fn transmitter_invalidate_forces_full_refresh() {
+    let (mock, _state) = TxMock::new();
+    let mut transmitter = Transmitter::connect(tx_display(mock), 50).unwrap();
+    transmitter.submit_frame(frame(320, 480, 0), false);
+    let first = transmitter.run_cycle(&TxConfig::default()).unwrap();
+    assert_eq!(first.critical, 1);
+
+    let mut desired = frame(320, 480, 0);
+    fill_rect_px(
+        &mut desired,
+        Rect {
+            x: 0,
+            y: 0,
+            w: 320,
+            h: 120,
+        },
+        0xF800,
+    );
+    transmitter.submit_frame(desired, false);
+    let cfg = TxConfig {
+        budget_bytes: 1024,
+        refresh_band_px: 0,
+        ..TxConfig::default()
+    };
+    let partial = transmitter.run_cycle(&cfg).unwrap();
+    assert_eq!(partial.critical, 1);
+    assert!(partial.pending_bytes > 0);
+    transmitter.invalidate();
+    let refreshed = transmitter.run_cycle(&cfg).unwrap();
+    assert_eq!(refreshed.critical, 2);
+    assert_eq!(refreshed.budget, 0);
+    assert_eq!(refreshed.rects, 12);
+    assert_eq!(refreshed.payload_bytes, 307_200);
+    assert_eq!(refreshed.pending_bytes, 0);
+    assert_eq!(refreshed.cycles, 3);
+}
+
+#[test]
+fn transmitter_controls_encode_brightness_and_screen_commands() {
+    let (mock, state) = TxMock::new();
+    let mut transmitter = Transmitter::connect(tx_display(mock), 50).unwrap();
+    transmitter.set_brightness(60).unwrap();
+    transmitter.screen_off().unwrap();
+    transmitter.screen_on().unwrap();
+    transmitter.clear().unwrap();
+    transmitter.reset().unwrap();
+    let state = state.borrow();
+    assert_eq!(state.writes.len(), 4 + 5);
+    assert_eq!(state.writes[4], vec![25, 128, 0, 0, 0, 110]);
+    assert_eq!(state.writes[5], vec![0, 0, 0, 0, 0, 108]);
+    assert_eq!(state.writes[6], vec![0, 0, 0, 0, 0, 109]);
+    assert_eq!(state.writes[7], vec![0, 0, 0, 0, 0, 102]);
+    assert_eq!(state.writes[8], vec![0, 0, 0, 0, 0, 101]);
 }
