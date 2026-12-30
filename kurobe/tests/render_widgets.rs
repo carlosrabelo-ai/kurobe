@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use kurobe::config::model::{AlertTint, ThemeOverrides, TintStyle};
-use kurobe::config::pages::TextSpec;
+use kurobe::config::pages::{BarSpec, ListCard, ListSource, MaxSpec, RowTemplate, TextSpec};
 use kurobe::gfx::canvas::{Canvas, Rgba};
 use kurobe::render::alert::{AlertOutput, AlertTinter, apply_tint, severity};
 use kurobe::render::format::{
@@ -14,6 +14,7 @@ use kurobe::render::palette::{
 };
 use kurobe::render::text::{TextAlign, draw_text, glyph_rows, text_height, text_width};
 use kurobe::render::theme::{BUILTIN_THEMES, Theme, builtin_theme_yaml, load_theme};
+use kurobe::render::widgets::{resolve_bar, resolve_list_rows, spark_points};
 use kurobe::sensors::{CpuMetrics, GpuMetrics, MemoryMetrics, MetricValue, Snapshot};
 
 #[test]
@@ -692,4 +693,169 @@ fn apply_tint_background_border_both_and_noop() {
     assert_ne!(canvas.get(8, 8), Some(base));
     assert_ne!(canvas.get(0, 0), Some(base));
     assert_ne!(canvas.get(15, 15), Some(base));
+}
+
+#[test]
+fn list_rows_and_bar_resolution() {
+    let theme = Theme::default();
+    let object = |name: &str, cpu: f64| {
+        MetricValue::Object(vec![
+            ("name".to_string(), MetricValue::Str(name.to_string())),
+            ("cpu".to_string(), MetricValue::Float(cpu)),
+        ])
+    };
+    let lookup = |key: &str| match key {
+        "cpu_load" => MetricValue::Float(80.0),
+        "max_load" => MetricValue::Float(100.0),
+        "cpu" => MetricValue::Float(55.0),
+        "tag" => MetricValue::Str("fallback".to_string()),
+        "fallback" => MetricValue::Str("root".to_string()),
+        "proc_cpu" => MetricValue::List(vec![
+            object("a", 10.0),
+            object("b", 90.0),
+            object("c", 50.0),
+            object("d", 20.0),
+        ]),
+        _ => MetricValue::Unavailable,
+    };
+
+    let spec = BarSpec {
+        label: Some("CPU {cpu_load:.0f}%".to_string()),
+        value: "cpu_load".to_string(),
+        min: 0.0,
+        max: MaxSpec::Fixed(100.0),
+        color: "heat".to_string(),
+    };
+    let bar = resolve_bar(&spec, &lookup, &theme).unwrap();
+    assert_eq!(bar.label, Some("CPU 80%".to_string()));
+    assert!((bar.fraction - 0.8).abs() < 1e-12);
+    assert_eq!(bar.color, bar_color(80.0, 0.0, 100.0, "heat", &theme));
+
+    let missing = BarSpec {
+        label: None,
+        value: "missing".to_string(),
+        min: 0.0,
+        max: MaxSpec::Fixed(100.0),
+        color: "cyan".to_string(),
+    };
+    assert!(resolve_bar(&missing, &lookup, &theme).is_none());
+
+    let keyed = BarSpec {
+        label: None,
+        value: "cpu".to_string(),
+        min: 0.0,
+        max: MaxSpec::Key("max_load".to_string()),
+        color: "spectrum".to_string(),
+    };
+    let bar = resolve_bar(&keyed, &lookup, &theme).unwrap();
+    assert!((bar.fraction - 0.55).abs() < 1e-12);
+    assert_eq!(bar.color, heat_color(55.0, 0.0, 100.0, &theme));
+
+    let missing_max = BarSpec {
+        label: None,
+        value: "cpu".to_string(),
+        min: 0.0,
+        max: MaxSpec::Key("unknown".to_string()),
+        color: "heat".to_string(),
+    };
+    let bar = resolve_bar(&missing_max, &lookup, &theme).unwrap();
+    assert!((bar.fraction - 0.55).abs() < 1e-12);
+
+    let card = ListCard {
+        row_h: 20,
+        source: ListSource::From {
+            key: "proc_cpu".to_string(),
+            slice: Some((1, 3)),
+            row: RowTemplate {
+                label: Some(TextSpec::Plain("{name}".to_string())),
+                text: Some(TextSpec::Plain("{cpu:.1f}% {tag}".to_string())),
+                value: Some("cpu".to_string()),
+                bar: Some(BarSpec {
+                    label: Some("{name}".to_string()),
+                    value: "cpu".to_string(),
+                    min: 0.0,
+                    max: MaxSpec::Fixed(100.0),
+                    color: "heat".to_string(),
+                }),
+            },
+        },
+    };
+    let rows = resolve_list_rows(&card, &lookup, &theme);
+    assert_eq!(rows.len(), 2);
+    let first = &rows[0];
+    assert_eq!(first.label.as_ref().unwrap().text, "b");
+    assert_eq!(
+        first.label.as_ref().unwrap().color,
+        scale_color(theme.scale, 90.0, &theme)
+    );
+    assert_eq!(first.text.as_ref().unwrap().text, "90.0% fallback");
+    assert_eq!(
+        first.text.as_ref().unwrap().color,
+        scale_color(theme.scale, 90.0, &theme)
+    );
+    let bar = first.bar.as_ref().unwrap();
+    assert_eq!(bar.label, Some("b".to_string()));
+    assert!((bar.fraction - 0.9).abs() < 1e-12);
+    assert_eq!(bar.color, bar_color(90.0, 0.0, 100.0, "heat", &theme));
+    let second = &rows[1];
+    assert_eq!(second.label.as_ref().unwrap().text, "c");
+    assert_eq!(second.text.as_ref().unwrap().text, "50.0% fallback");
+    assert_eq!(
+        second.text.as_ref().unwrap().color,
+        scale_color(theme.scale, 50.0, &theme)
+    );
+    assert!((second.bar.as_ref().unwrap().fraction - 0.5).abs() < 1e-12);
+
+    let explicit = ListCard {
+        row_h: 20,
+        source: ListSource::Rows(vec![RowTemplate {
+            label: Some(TextSpec::Plain("L".to_string())),
+            text: Some(TextSpec::Plain("{fallback}".to_string())),
+            value: None,
+            bar: None,
+        }]),
+    };
+    let rows = resolve_list_rows(&explicit, &lookup, &theme);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].label.as_ref().unwrap().text, "L");
+    assert_eq!(rows[0].label.as_ref().unwrap().color, theme.colors.white);
+    assert_eq!(rows[0].text.as_ref().unwrap().text, "root");
+    assert_eq!(rows[0].text.as_ref().unwrap().color, theme.colors.white);
+    assert!(rows[0].bar.is_none());
+
+    let missing_card = ListCard {
+        row_h: 20,
+        source: ListSource::From {
+            key: "missing".to_string(),
+            slice: None,
+            row: RowTemplate::default(),
+        },
+    };
+    assert!(resolve_list_rows(&missing_card, &lookup, &theme).is_empty());
+    let not_list = ListCard {
+        row_h: 20,
+        source: ListSource::From {
+            key: "cpu_load".to_string(),
+            slice: None,
+            row: RowTemplate::default(),
+        },
+    };
+    assert!(resolve_list_rows(&not_list, &lookup, &theme).is_empty());
+}
+
+#[test]
+fn spark_points_normalization_and_single_point() {
+    assert!(spark_points(&[], 10, 10, 0.0).is_empty());
+    assert_eq!(
+        spark_points(&[0.0, 50.0, 100.0], 5, 5, 0.0),
+        vec![(0, 4), (2, 2), (4, 0)]
+    );
+    assert_eq!(spark_points(&[5.0, 15.0], 3, 3, 10.0), vec![(0, 2), (2, 0)]);
+    assert_eq!(spark_points(&[5.0, 5.0], 5, 5, 10.0), vec![(0, 4), (4, 4)]);
+    assert_eq!(spark_points(&[50.0], 5, 5, 0.0), vec![(4, 0)]);
+
+    let points = spark_points(&[0.0, 25.0, 50.0, 100.0], 10, 10, 0.0);
+    assert!(points.windows(2).all(|pair| pair[0].0 < pair[1].0));
+    assert_eq!(points.first().unwrap().0, 0);
+    assert_eq!(points.last().unwrap().0, 9);
 }
