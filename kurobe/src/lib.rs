@@ -4,5 +4,6 @@ pub mod display;
 pub mod gfx;
 pub mod protocol;
 pub mod render;
+pub mod runtime;
 pub mod sensors;
 pub mod tx;
