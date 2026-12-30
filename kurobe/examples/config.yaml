@@ -1,0 +1,56 @@
+refresh_s: 1.0
+home_page: overview
+stay_on_selected: true
+peek_s: 30
+layout:
+  logo_h: 22
+display:
+  rotate: 90
+  brightness: 100
+  tile: 2
+  merge_gap: 4
+  max_block_px: 12800
+  refresh_band: 8
+  band_budget: 24000
+  bulk_px: 6000
+  flood_bytes: 2200000
+  mode: normal
+  tx_budget_bytes: 0
+  slow:
+    noncritical_s: 10
+    band_every: 5
+    rotate_s: 30
+  device:
+    profile: turzx-rev-a
+    vid: 0x1a86
+    pid: 0x5722
+    serial: ""
+    port: ""
+    index: 0
+sensors:
+  fast_s: 1.0
+  storage_s: 10
+  procs_s: 3
+network:
+  interface: auto
+night:
+  enabled: false
+  from: "23:00"
+  to: "07:00"
+  mode: dim
+  brightness: 10
+away:
+  enabled: true
+  text: "Bye"
+  subtitle: true
+alerts:
+  tint:
+    enabled: true
+    temp: [75, 95]
+    load: [85, 100]
+    strength: 0.5
+    steps: 6
+    style: background
+theme:
+  preset: default
+hot_reload: true

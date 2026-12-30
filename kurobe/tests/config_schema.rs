@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use kurobe::config::load::{load_config_file, validate_config_text};
 use kurobe::config::model::{AlertTint, Config, NightMode, TimeOfDay, TintStyle};
 use kurobe::tx::scheduler::{SlowConfig, TxMode};
 
@@ -96,4 +97,215 @@ fn time_of_day_parse_and_format() {
             format!("not a valid time (HH:MM): {value}")
         );
     }
+}
+
+#[test]
+fn missing_config_file_uses_defaults_with_warning() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("config.yaml");
+    let loaded = load_config_file(&path, None);
+    assert_eq!(loaded.config, Config::default());
+    assert_eq!(
+        loaded.warnings,
+        vec![format!(
+            "config: {}: file not found; using built-in defaults",
+            path.display()
+        )]
+    );
+
+    let current = Config {
+        refresh_s: 2.0,
+        ..Config::default()
+    };
+    let loaded = load_config_file(&path, Some(&current));
+    assert_eq!(loaded.config, current);
+    assert_eq!(
+        loaded.warnings,
+        vec![format!(
+            "config: {}: file not found; keeping previous configuration",
+            path.display()
+        )]
+    );
+}
+
+#[test]
+fn invalid_yaml_config_falls_back_whole_file() {
+    let bad_yaml = "refresh_s: [unclosed\n";
+    let loaded = validate_config_text(bad_yaml, "test.yaml", None);
+    assert_eq!(loaded.config, Config::default());
+    assert_eq!(loaded.warnings.len(), 1);
+    assert!(loaded.warnings[0].starts_with("config: test.yaml: "));
+    assert!(loaded.warnings[0].ends_with("; using built-in defaults"));
+
+    let current = Config {
+        refresh_s: 2.0,
+        ..Config::default()
+    };
+    let loaded = validate_config_text(bad_yaml, "test.yaml", Some(&current));
+    assert_eq!(loaded.config, current);
+    assert_eq!(loaded.warnings.len(), 1);
+    assert!(loaded.warnings[0].ends_with("; keeping previous configuration"));
+
+    let loaded = validate_config_text("- a\n- b\n", "test.yaml", None);
+    assert_eq!(loaded.config, Config::default());
+    assert_eq!(
+        loaded.warnings,
+        vec!["config: test.yaml: root must be a mapping; using built-in defaults".to_string()]
+    );
+}
+
+#[test]
+fn scalar_type_range_and_enum_warnings() {
+    let check = |yaml: &str, expected: &str| {
+        let loaded = validate_config_text(yaml, "c", None);
+        assert_eq!(loaded.warnings, vec![expected.to_string()], "yaml: {yaml}");
+        assert_eq!(loaded.config, Config::default(), "yaml: {yaml}");
+    };
+    check(
+        "refresh_s: 0\n",
+        "config: refresh_s: 0 is out of range (0.05..10); using 1",
+    );
+    check(
+        "refresh_s: \"fast\"\n",
+        "config: refresh_s: expected number; using 1",
+    );
+    check(
+        "display:\n  brightness: 150\n",
+        "config: display.brightness: 150 is out of range (0..100); using 100",
+    );
+    check(
+        "display:\n  rotate: 45\n",
+        "config: display.rotate: 45 is not one of 0, 90, 180, 270; using 90",
+    );
+    check(
+        "display:\n  mode: turbo\n",
+        "config: display.mode: turbo is not one of normal, slow; using normal",
+    );
+    check(
+        "night:\n  mode: dark\n",
+        "config: night.mode: dark is not one of dim, off; using dim",
+    );
+    check(
+        "alerts:\n  tint:\n    strength: 2\n",
+        "config: alerts.tint.strength: 2 is out of range (0..1); using 0.5",
+    );
+    check(
+        "alerts:\n  tint:\n    steps: 0\n",
+        "config: alerts.tint.steps: 0 is out of range (1..16); using 6",
+    );
+    check(
+        "layout:\n  logo_h: 2\n",
+        "config: layout.logo_h: 2 is out of range (4..64); using 22",
+    );
+    check(
+        "away:\n  enabled: 1\n",
+        "config: away.enabled: expected boolean; using true",
+    );
+}
+
+#[test]
+fn tile_budget_profile_time_usb_and_pair_warnings() {
+    let check = |yaml: &str, expected: &str| {
+        let loaded = validate_config_text(yaml, "c", None);
+        assert_eq!(loaded.warnings, vec![expected.to_string()], "yaml: {yaml}");
+        assert_eq!(loaded.config, Config::default(), "yaml: {yaml}");
+    };
+    check(
+        "display:\n  tile: 3\n",
+        "config: display.tile: 3 does not divide 320 and 480; using 2",
+    );
+    check(
+        "display:\n  device:\n    profile: rev-b\n",
+        "config: display.device.profile: 'rev-b' is not supported (only turzx-rev-a); using turzx-rev-a",
+    );
+    check(
+        "display:\n  device:\n    vid: \"zzzz\"\n",
+        "config: display.device.vid: zzzz is not a USB id (hex, 0..FFFF); using 0x1a86",
+    );
+    check(
+        "night:\n  from: \"25:00\"\n",
+        "config: night.from: '25:00' is not a valid time (HH:MM); using 23:00",
+    );
+    check(
+        "alerts:\n  tint:\n    temp: [95, 75]\n",
+        "config: alerts.tint.temp: expected two ascending numbers within 0..150; using 75,95",
+    );
+    check(
+        "alerts:\n  tint:\n    load: [50, 101]\n",
+        "config: alerts.tint.load: expected two ascending numbers within 0..100; using 85,100",
+    );
+    check(
+        "theme:\n  scale: [100, 60, 50]\n",
+        "config: theme.scale: expected ascending 3 numbers in 0..150; using none",
+    );
+    check(
+        "away:\n  text: \"\"\n",
+        "config: away.text: must be 1..64 characters; using Bye",
+    );
+    check(
+        "network:\n  interface: \"\"\n",
+        "config: network.interface: must not be empty; using auto",
+    );
+
+    let loaded = validate_config_text("display:\n  tx_budget_bytes: 500\n", "c", None);
+    assert_eq!(
+        loaded.warnings,
+        vec!["config: display.tx_budget_bytes: 500 is below 1024; using 1024".to_string()]
+    );
+    assert_eq!(loaded.config.display.tx_budget_bytes, 1024);
+
+    let loaded = validate_config_text("theme:\n  logos: [a, b, c]\n", "c", None);
+    assert_eq!(
+        loaded.warnings,
+        vec!["config: theme.logos: expected at most 2 entries; using first 2".to_string()]
+    );
+    assert_eq!(
+        loaded.config.theme.logos,
+        Some(vec!["a".to_string(), "b".to_string()])
+    );
+}
+
+#[test]
+fn nested_section_wrong_type_keeps_defaults() {
+    let loaded = validate_config_text("display: []\n", "c", None);
+    assert_eq!(loaded.config, Config::default());
+    assert_eq!(
+        loaded.warnings,
+        vec!["config: display: expected mapping; using defaults".to_string()]
+    );
+}
+
+#[test]
+fn usb_ids_accept_hex_strings_and_integers() {
+    let loaded = validate_config_text(
+        "display:\n  device:\n    vid: \"1a86\"\n    pid: 0x5722\n",
+        "c",
+        None,
+    );
+    assert!(loaded.warnings.is_empty());
+    assert_eq!(loaded.config.display.device.vid, 0x1A86);
+    assert_eq!(loaded.config.display.device.pid, 0x5722);
+
+    let loaded = validate_config_text("display:\n  device:\n    vid: 6790\n", "c", None);
+    assert!(loaded.warnings.is_empty());
+    assert_eq!(loaded.config.display.device.vid, 0x1A86);
+
+    let loaded = validate_config_text(
+        "display:\n  device:\n    vid: \"0xFFFF\"\n    pid: 65535\n",
+        "c",
+        None,
+    );
+    assert!(loaded.warnings.is_empty());
+    assert_eq!(loaded.config.display.device.vid, 0xFFFF);
+    assert_eq!(loaded.config.display.device.pid, 0xFFFF);
+
+    let loaded = validate_config_text("display:\n  device:\n    vid: 70000\n", "c", None);
+    assert_eq!(
+        loaded.warnings,
+        vec![
+            "config: display.device.vid: 70000 is not a USB id (hex, 0..FFFF); using 0x1a86"
+                .to_string()
+        ]
+    );
+    assert_eq!(loaded.config.display.device.vid, 0x1A86);
 }
