@@ -394,3 +394,24 @@ pub fn diff_classes(
     bulk.sort_by_key(|rect| (rect.y, rect.x));
     Ok((data, bulk))
 }
+
+pub fn split_rect(rect: Rect, max_block_px: u32) -> Vec<Rect> {
+    if rect.w == 0 || rect.h == 0 {
+        return Vec::new();
+    }
+    let rows_per_block = (max_block_px / rect.w).max(1);
+    let y_end = rect.y + rect.h;
+    let mut blocks = Vec::new();
+    let mut y0 = rect.y;
+    while y0 < y_end {
+        let height = rows_per_block.min(y_end - y0);
+        blocks.push(Rect {
+            x: rect.x,
+            y: y0,
+            w: rect.w,
+            h: height,
+        });
+        y0 += rows_per_block;
+    }
+    blocks
+}

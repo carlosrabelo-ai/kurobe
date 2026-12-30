@@ -1,5 +1,5 @@
 use kurobe::gfx::diff::{
-    DiffConfig, DiffError, Rect, TileMask, changed_tiles, diff_classes, diff_rects,
+    DiffConfig, DiffError, Rect, TileMask, changed_tiles, diff_classes, diff_rects, split_rect,
 };
 use kurobe::gfx::rgb565::Rgb565Frame;
 
@@ -381,4 +381,76 @@ fn unchanged_frames_return_empty() {
     let (data, bulk) = diff_classes(&prev, &cur, &config).unwrap();
     assert!(data.is_empty());
     assert!(bulk.is_empty());
+}
+
+#[test]
+fn split_rect_respects_max_block_px() {
+    let blocks = split_rect(
+        Rect {
+            x: 10,
+            y: 20,
+            w: 100,
+            h: 100,
+        },
+        1000,
+    );
+    assert_eq!(blocks.len(), 10);
+    for (index, block) in blocks.iter().enumerate() {
+        assert_eq!(
+            *block,
+            Rect {
+                x: 10,
+                y: 20 + index as u32 * 10,
+                w: 100,
+                h: 10
+            }
+        );
+    }
+
+    let blocks = split_rect(
+        Rect {
+            x: 0,
+            y: 0,
+            w: 40,
+            h: 200,
+        },
+        400,
+    );
+    assert_eq!(blocks.len(), 20);
+    for (index, block) in blocks.iter().enumerate() {
+        assert_eq!(
+            *block,
+            Rect {
+                x: 0,
+                y: index as u32 * 10,
+                w: 40,
+                h: 10
+            }
+        );
+    }
+
+    assert!(
+        split_rect(
+            Rect {
+                x: 0,
+                y: 0,
+                w: 0,
+                h: 10
+            },
+            400
+        )
+        .is_empty()
+    );
+    assert!(
+        split_rect(
+            Rect {
+                x: 0,
+                y: 0,
+                w: 10,
+                h: 0
+            },
+            400
+        )
+        .is_empty()
+    );
 }
