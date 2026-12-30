@@ -1,10 +1,16 @@
 use std::hint::black_box;
 use std::time::Instant;
 
+use kurobe::config::model::{AlertTint, LayoutConfig};
+use kurobe::config::pages::builtin_pages;
 use kurobe::gfx::canvas::{Canvas, Rgba};
 use kurobe::gfx::diff::{DiffConfig, diff_rects};
 use kurobe::gfx::rgb565::Rgb565Frame;
 use kurobe::gfx::rotate::Rotation;
+use kurobe::render::alert::AlertTinter;
+use kurobe::render::pages::{ImageCache, render_page};
+use kurobe::render::theme::Theme;
+use kurobe::sensors::mock::mock_snapshot;
 use kurobe::tx::scheduler::{SchedulerState, TxConfig, plan_cycle};
 
 #[test]
@@ -100,5 +106,38 @@ fn bench_scheduler_cycle() {
     let elapsed = start.elapsed();
     let average_nanoseconds = elapsed.as_nanos() as f64 / f64::from(iterations);
     println!("bench_scheduler_cycle: {average_nanoseconds:.1} ns per cycle");
+    assert!(average_nanoseconds.is_finite() && average_nanoseconds > 0.0);
+}
+
+#[test]
+#[ignore]
+fn bench_render_frame() {
+    let pages = builtin_pages();
+    let overview = pages
+        .pages
+        .iter()
+        .find(|page| page.id == "overview")
+        .unwrap();
+    let snapshot = mock_snapshot(0);
+    let theme = Theme::default();
+    let layout = LayoutConfig::default();
+    let tint = AlertTinter::new().update(&snapshot, &AlertTint::default(), 10.0);
+    let mut images = ImageCache::new();
+    let iterations = 100u32;
+    let start = Instant::now();
+    for _ in 0..iterations {
+        let canvas = render_page(
+            black_box(overview),
+            black_box(&snapshot),
+            black_box(&theme),
+            black_box(&layout),
+            black_box(&tint),
+            &mut images,
+        );
+        black_box(canvas);
+    }
+    let elapsed = start.elapsed();
+    let average_nanoseconds = elapsed.as_nanos() as f64 / f64::from(iterations);
+    println!("bench_render_frame: {average_nanoseconds:.1} ns per frame");
     assert!(average_nanoseconds.is_finite() && average_nanoseconds > 0.0);
 }
