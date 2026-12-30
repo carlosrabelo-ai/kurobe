@@ -1,17 +1,19 @@
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::thread::sleep;
 use std::time::Duration;
 
 use crossbeam_channel::{RecvTimeoutError, TryRecvError};
 use kurobe::config::load::validate_config_text;
-use kurobe::config::model::Config;
+use kurobe::config::model::{Config, DeviceSection, DisplaySection};
 use kurobe::config::pages::{builtin_pages, parse_pages};
 use kurobe::render::palette::parse_color;
 use kurobe::render::theme::{Theme, load_theme};
 use kurobe::runtime::watch::{
-    ReloadEvent, ReloadWatcher, Reloader, WatcherError, is_relevant_path,
+    ReloadEvent, ReloadWatcher, Reloader, WatcherError, device_changed,
+    display_requires_invalidate, is_relevant_path,
 };
+use kurobe::tx::scheduler::{SlowConfig, TxMode};
 
 #[test]
 fn relevant_path_filter() {
@@ -308,4 +310,167 @@ fn reloader_home_page_unknown_cleared() {
         ]
     );
     assert_eq!(reloader.home_page_id(), Some("overview".to_string()));
+}
+
+#[test]
+fn reloader_removed_current_page_switches_to_home() {
+    let directory = tempfile::tempdir().unwrap();
+    let initial_pages_yaml =
+        "pages:\n  - id: overview\n    title: OVERVIEW\n  - id: cpu\n    title: CPU\n";
+    fs::write(directory.path().join("pages.yaml"), initial_pages_yaml).unwrap();
+    fs::write(directory.path().join("config.yaml"), "refresh_s: 1.0\n").unwrap();
+    let initial_pages = parse_pages(initial_pages_yaml).unwrap();
+    let mut reloader = Reloader::new(
+        directory.path().to_path_buf(),
+        Config::default(),
+        initial_pages,
+        Theme::default(),
+    );
+    reloader.set_current_page(Some("cpu"));
+    assert_eq!(reloader.current_page(), Some("cpu"));
+    fs::write(
+        directory.path().join("pages.yaml"),
+        "pages:\n  - id: overview\n    title: OVERVIEW\n",
+    )
+    .unwrap();
+    let outcome = reloader.reload();
+    assert_eq!(outcome.removed_current_page, Some("cpu".to_string()));
+    assert_eq!(outcome.current_page, Some("overview".to_string()));
+    assert!(outcome.pages_changed);
+    assert_eq!(reloader.current_page(), Some("overview"));
+    assert!(outcome.warnings.is_empty(), "{:?}", outcome.warnings);
+}
+
+#[test]
+fn display_invalidate_and_device_change_flags() {
+    let base = DisplaySection::default();
+    for changed in [
+        DisplaySection {
+            rotate: 270,
+            ..base.clone()
+        },
+        DisplaySection {
+            tile: 4,
+            ..base.clone()
+        },
+        DisplaySection {
+            merge_gap: 8,
+            ..base.clone()
+        },
+        DisplaySection {
+            max_block_px: 6400,
+            ..base.clone()
+        },
+        DisplaySection {
+            refresh_band: 4,
+            ..base.clone()
+        },
+        DisplaySection {
+            band_budget: 1000,
+            ..base.clone()
+        },
+        DisplaySection {
+            bulk_px: 3000,
+            ..base.clone()
+        },
+        DisplaySection {
+            mode: TxMode::Slow,
+            ..base.clone()
+        },
+        DisplaySection {
+            tx_budget_bytes: 1024,
+            ..base.clone()
+        },
+        DisplaySection {
+            slow: SlowConfig {
+                noncritical_s: 5.0,
+                ..SlowConfig::default()
+            },
+            ..base.clone()
+        },
+    ] {
+        assert!(display_requires_invalidate(&base, &changed));
+    }
+    assert!(!display_requires_invalidate(
+        &base,
+        &DisplaySection {
+            brightness: 50,
+            ..base.clone()
+        }
+    ));
+    assert!(!display_requires_invalidate(
+        &base,
+        &DisplaySection {
+            flood_bytes: 10,
+            ..base.clone()
+        }
+    ));
+    assert!(!display_requires_invalidate(
+        &base,
+        &DisplaySection {
+            device: DeviceSection {
+                vid: 1,
+                ..DeviceSection::default()
+            },
+            ..base.clone()
+        }
+    ));
+    assert!(!display_requires_invalidate(&base, &base));
+
+    let device_base = DeviceSection::default();
+    assert!(!device_changed(&device_base, &device_base));
+    for changed in [
+        DeviceSection {
+            profile: "other".to_string(),
+            ..device_base.clone()
+        },
+        DeviceSection {
+            vid: 1,
+            ..device_base.clone()
+        },
+        DeviceSection {
+            pid: 1,
+            ..device_base.clone()
+        },
+        DeviceSection {
+            serial: Some("abc".to_string()),
+            ..device_base.clone()
+        },
+        DeviceSection {
+            port: Some(PathBuf::from("/dev/ttyACM9")),
+            ..device_base.clone()
+        },
+        DeviceSection {
+            index: 1,
+            ..device_base.clone()
+        },
+    ] {
+        assert!(device_changed(&device_base, &changed));
+    }
+}
+
+#[test]
+fn watcher_event_drives_reloader() {
+    let directory = tempfile::tempdir().unwrap();
+    fs::write(directory.path().join("pages.yaml"), MIN_PAGES_YAML).unwrap();
+    fs::write(directory.path().join("config.yaml"), "refresh_s: 1.0\n").unwrap();
+    let pages = parse_pages(MIN_PAGES_YAML).unwrap();
+    let mut reloader = Reloader::new(
+        directory.path().to_path_buf(),
+        Config::default(),
+        pages,
+        Theme::default(),
+    );
+    let watcher = ReloadWatcher::start(directory.path()).unwrap();
+    let receiver = watcher.receiver();
+    fs::write(directory.path().join("config.yaml"), "refresh_s: 0.25\n").unwrap();
+    assert_eq!(
+        receiver.recv_timeout(Duration::from_secs(2)),
+        Ok(ReloadEvent::Reload)
+    );
+    let outcome = reloader.reload();
+    assert_eq!(outcome.config.refresh_s, 0.25);
+    assert!(outcome.config_changed);
+    assert!(outcome.warnings.is_empty(), "{:?}", outcome.warnings);
+    watcher.stop();
 }
