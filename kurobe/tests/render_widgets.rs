@@ -1,4 +1,5 @@
 use kurobe::config::pages::TextSpec;
+use kurobe::gfx::canvas::{Canvas, Rgba};
 use kurobe::render::format::{
     ResolvedText, format_metric, format_template, resolve_text, resolve_text_color,
 };
@@ -6,6 +7,7 @@ use kurobe::render::palette::{
     arc_color, bar_color, clamp01, heat_color, lerp_color, parse_color, scale_color, segment_color,
     spectrum_color,
 };
+use kurobe::render::text::{TextAlign, draw_text, glyph_rows, text_height, text_width};
 use kurobe::render::theme::Theme;
 use kurobe::sensors::MetricValue;
 
@@ -259,4 +261,97 @@ fn text_spec_color_rules() {
             theme.colors.white
         );
     }
+}
+
+#[test]
+fn bitmap_font_measurement_and_clipping() {
+    for scale in 1..=4u32 {
+        assert_eq!(text_width("", scale), 0);
+        assert_eq!(text_height(scale), 7 * scale);
+        assert_eq!(text_width("AB", scale), 2 * 6 * scale - scale);
+    }
+    assert_eq!(text_width("é", 1), 5);
+    assert_eq!(glyph_rows(' '), [0; 7]);
+    assert_eq!(glyph_rows('é'), glyph_rows('?'));
+    assert!(glyph_rows('é').iter().any(|&row| row != 0));
+
+    let mut canvas = Canvas::new(480, 320, Rgba::rgb(0, 0, 0)).unwrap();
+    draw_text(
+        &mut canvas,
+        475,
+        315,
+        "ABCDEF",
+        2,
+        Rgba::rgb(255, 255, 255),
+        TextAlign::Left,
+    );
+    draw_text(
+        &mut canvas,
+        0,
+        0,
+        "XYZ",
+        8,
+        Rgba::rgb(255, 255, 0),
+        TextAlign::Right,
+    );
+    draw_text(
+        &mut canvas,
+        240,
+        160,
+        "CENTER",
+        1,
+        Rgba::rgba(255, 255, 255, 128),
+        TextAlign::Center,
+    );
+
+    let mut canvas = Canvas::new(480, 320, Rgba::rgb(0, 0, 0)).unwrap();
+    draw_text(
+        &mut canvas,
+        0,
+        0,
+        "A",
+        1,
+        Rgba::rgba(255, 0, 0, 128),
+        TextAlign::Left,
+    );
+    assert!(
+        canvas
+            .pixels()
+            .iter()
+            .any(|&pixel| pixel == Rgba::rgb(128, 0, 0))
+    );
+
+    let mut canvas = Canvas::new(32, 16, Rgba::rgb(0, 0, 0)).unwrap();
+    draw_text(
+        &mut canvas,
+        0,
+        0,
+        " ",
+        2,
+        Rgba::rgb(255, 255, 255),
+        TextAlign::Left,
+    );
+    assert!(
+        canvas
+            .pixels()
+            .iter()
+            .all(|&pixel| pixel == Rgba::rgb(0, 0, 0))
+    );
+
+    let mut canvas = Canvas::new(32, 16, Rgba::rgb(0, 0, 0)).unwrap();
+    draw_text(
+        &mut canvas,
+        0,
+        0,
+        "é",
+        1,
+        Rgba::rgb(255, 255, 255),
+        TextAlign::Left,
+    );
+    assert!(
+        canvas
+            .pixels()
+            .iter()
+            .any(|&pixel| pixel != Rgba::rgb(0, 0, 0))
+    );
 }
