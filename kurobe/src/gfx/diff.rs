@@ -1,0 +1,219 @@
+use std::fmt::{self, Formatter};
+
+use crate::gfx::rgb565::Rgb565Frame;
+use crate::protocol::{PANEL_H, PANEL_W};
+
+pub const STRONG_THRESHOLD: i32 = 48;
+pub const DEFAULT_TILE_PX: u32 = 2;
+pub const DEFAULT_MERGE_GAP_PX: u32 = 4;
+pub const DEFAULT_MAX_BLOCK_PX: u32 = 12_800;
+pub const DEFAULT_BULK_PX: u32 = 6_000;
+pub const DEFAULT_REFRESH_BAND_PX: u32 = 8;
+pub const DEFAULT_BAND_BUDGET_BYTES: usize = 24_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rect {
+    pub x: u32,
+    pub y: u32,
+    pub w: u32,
+    pub h: u32,
+}
+
+impl Rect {
+    pub fn area(self) -> u32 {
+        self.w * self.h
+    }
+
+    pub fn pixel_count(self) -> usize {
+        self.area() as usize
+    }
+
+    pub fn payload_bytes(self) -> usize {
+        self.pixel_count() * 2
+    }
+
+    pub fn wire_bytes(self) -> usize {
+        6 + self.payload_bytes()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiffConfig {
+    pub tile_px: u32,
+    pub merge_gap_px: u32,
+    pub max_block_px: u32,
+    pub bulk_px: u32,
+    pub refresh_band_px: u32,
+    pub band_budget_bytes: usize,
+}
+
+impl Default for DiffConfig {
+    fn default() -> Self {
+        Self {
+            tile_px: DEFAULT_TILE_PX,
+            merge_gap_px: DEFAULT_MERGE_GAP_PX,
+            max_block_px: DEFAULT_MAX_BLOCK_PX,
+            bulk_px: DEFAULT_BULK_PX,
+            refresh_band_px: DEFAULT_REFRESH_BAND_PX,
+            band_budget_bytes: DEFAULT_BAND_BUDGET_BYTES,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DiffError {
+    FrameSizeMismatch {
+        prev_w: u16,
+        prev_h: u16,
+        cur_w: u16,
+        cur_h: u16,
+    },
+    TileNotDivisible {
+        tile: u32,
+        width: u32,
+        height: u32,
+    },
+    MergeGapOutOfRange {
+        value: u32,
+    },
+    MaxBlockPxOutOfRange {
+        value: u32,
+    },
+    BulkPxOutOfRange {
+        value: u32,
+    },
+    RefreshBandOutOfRange {
+        value: u32,
+    },
+}
+
+impl fmt::Display for DiffError {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::FrameSizeMismatch {
+                prev_w,
+                prev_h,
+                cur_w,
+                cur_h,
+            } => write!(
+                f,
+                "frame dimensions differ: {prev_w}x{prev_h} != {cur_w}x{cur_h}"
+            ),
+            Self::TileNotDivisible {
+                tile,
+                width,
+                height,
+            } => write!(f, "tile {tile} does not divide frame {width}x{height}"),
+            Self::MergeGapOutOfRange { value } => {
+                write!(f, "display.merge_gap: {value} is out of range (0..40)")
+            }
+            Self::MaxBlockPxOutOfRange { value } => {
+                write!(
+                    f,
+                    "display.max_block_px: {value} is out of range (320..51200)"
+                )
+            }
+            Self::BulkPxOutOfRange { value } => {
+                write!(f, "display.bulk_px: {value} is out of range (1..153600)")
+            }
+            Self::RefreshBandOutOfRange { value } => {
+                write!(f, "display.refresh_band: {value} is out of range (0..480)")
+            }
+        }
+    }
+}
+
+impl std::error::Error for DiffError {}
+
+impl DiffConfig {
+    pub fn validate_panel(&self) -> Result<(), DiffError> {
+        if self.merge_gap_px > 40 {
+            return Err(DiffError::MergeGapOutOfRange {
+                value: self.merge_gap_px,
+            });
+        }
+        if !(320..=51_200).contains(&self.max_block_px) {
+            return Err(DiffError::MaxBlockPxOutOfRange {
+                value: self.max_block_px,
+            });
+        }
+        if !(1..=153_600).contains(&self.bulk_px) {
+            return Err(DiffError::BulkPxOutOfRange {
+                value: self.bulk_px,
+            });
+        }
+        if self.refresh_band_px > 480 {
+            return Err(DiffError::RefreshBandOutOfRange {
+                value: self.refresh_band_px,
+            });
+        }
+        let width = u32::from(PANEL_W);
+        let height = u32::from(PANEL_H);
+        if self.tile_px == 0 || width % self.tile_px != 0 || height % self.tile_px != 0 {
+            return Err(DiffError::TileNotDivisible {
+                tile: self.tile_px,
+                width,
+                height,
+            });
+        }
+        Ok(())
+    }
+}
+
+fn frame_validate(prev: &Rgb565Frame, cur: &Rgb565Frame, tile_px: u32) -> Result<(), DiffError> {
+    if prev.width != cur.width || prev.height != cur.height {
+        return Err(DiffError::FrameSizeMismatch {
+            prev_w: prev.width,
+            prev_h: prev.height,
+            cur_w: cur.width,
+            cur_h: cur.height,
+        });
+    }
+    let width = u32::from(cur.width);
+    let height = u32::from(cur.height);
+    if tile_px == 0 || width % tile_px != 0 || height % tile_px != 0 {
+        return Err(DiffError::TileNotDivisible {
+            tile: tile_px,
+            width,
+            height,
+        });
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TileMask {
+    pub cols: usize,
+    pub rows: usize,
+    pub tiles: Vec<bool>,
+}
+
+pub fn changed_tiles(
+    prev: &Rgb565Frame,
+    cur: &Rgb565Frame,
+    tile_px: u32,
+) -> Result<TileMask, DiffError> {
+    frame_validate(prev, cur, tile_px)?;
+    let width = u32::from(cur.width);
+    let height = u32::from(cur.height);
+    let cols = (width / tile_px) as usize;
+    let rows = (height / tile_px) as usize;
+    let mut tiles = vec![false; cols * rows];
+    for ty in 0..rows {
+        for tx in 0..cols {
+            let x0 = tx as u32 * tile_px;
+            let y0 = ty as u32 * tile_px;
+            let mut changed = false;
+            'pixels: for y in y0..y0 + tile_px {
+                for x in x0..x0 + tile_px {
+                    if prev.pixel(x, y) != cur.pixel(x, y) {
+                        changed = true;
+                        break 'pixels;
+                    }
+                }
+            }
+            tiles[ty * cols + tx] = changed;
+        }
+    }
+    Ok(TileMask { cols, rows, tiles })
+}
