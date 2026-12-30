@@ -1,10 +1,14 @@
 use std::collections::BTreeMap;
 
 use kurobe::config::load::{
-    enforce_panel_rotation, load_config_file, validate_config_text, validate_home_page,
+    builtin_config_yaml, enforce_panel_rotation, load_config_file, validate_config_text,
+    validate_home_page,
 };
 use kurobe::config::model::{AlertTint, Config, DisplaySection, NightMode, TimeOfDay, TintStyle};
-use kurobe::config::pages::{CardKind, FormatToken, TextSpec, parse_format, parse_pages};
+use kurobe::config::pages::{
+    CardKind, FormatToken, ListSource, Marker, TextSpec, builtin_pages, builtin_pages_yaml,
+    load_pages_file, parse_format, parse_pages, validate_pages_text,
+};
 use kurobe::tx::scheduler::{SlowConfig, TxMode};
 
 #[test]
@@ -652,4 +656,136 @@ pages:
       - {kind: weird, h: 92}
 ";
     check(unknown, "page 'p': card 0: unknown kind 'weird'");
+}
+
+#[test]
+fn builtin_examples_parse_with_no_warnings() {
+    let config_loaded = validate_config_text(builtin_config_yaml(), "builtin", None);
+    assert!(
+        config_loaded.warnings.is_empty(),
+        "{:?}",
+        config_loaded.warnings
+    );
+    assert_eq!(config_loaded.config.home_page.as_deref(), Some("overview"));
+
+    let pages_loaded = validate_pages_text(builtin_pages_yaml(), "builtin", None);
+    assert!(
+        pages_loaded.warnings.is_empty(),
+        "{:?}",
+        pages_loaded.warnings
+    );
+    assert_eq!(pages_loaded.pages, builtin_pages());
+}
+
+#[test]
+fn missing_pages_file_uses_builtin_example_with_warning() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("pages.yaml");
+    let loaded = load_pages_file(&path, None);
+    assert_eq!(loaded.pages, builtin_pages());
+    assert_eq!(
+        loaded.warnings,
+        vec![format!(
+            "pages: {}: file not found; using built-in example",
+            path.display()
+        )]
+    );
+}
+
+#[test]
+fn pages_hot_reload_keeps_previous_on_invalid_yaml() {
+    let current = builtin_pages();
+    let loaded = validate_pages_text("pages: [unclosed\n", "pages.yaml", Some(&current));
+    assert_eq!(loaded.pages, current);
+    assert_eq!(loaded.warnings.len(), 1);
+    assert!(loaded.warnings[0].starts_with("pages: pages.yaml: "));
+    assert!(loaded.warnings[0].ends_with("; keeping previous configuration"));
+
+    let loaded = validate_pages_text("pages: []\n", "p.yaml", None);
+    assert_eq!(loaded.pages, builtin_pages());
+    assert_eq!(
+        loaded.warnings,
+        vec!["pages: p.yaml: pages list is empty; using built-in example".to_string()]
+    );
+}
+
+#[test]
+fn builtin_pages_cover_all_widget_kinds() {
+    let pages = builtin_pages();
+    let ids: Vec<&str> = pages.pages.iter().map(|page| page.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        vec![
+            "overview", "cpu", "gpu", "memory", "disks", "network", "system"
+        ]
+    );
+    let mut has_segments = false;
+    let mut has_arcs = false;
+    let mut has_legend = false;
+    let mut has_center = false;
+    let mut has_main_with_bar = false;
+    let mut has_main_with_bars = false;
+    let mut has_stats_footer = false;
+    let mut has_list_from = false;
+    let mut has_spark = false;
+    for page in &pages.pages {
+        if let Some(ring) = &page.ring {
+            if ring.segments.is_some() {
+                has_segments = true;
+            }
+            if !ring.arcs.is_empty() {
+                has_arcs = true;
+            }
+            if !ring.legend.is_empty() {
+                has_legend = true;
+            }
+            if ring.center.is_some() {
+                has_center = true;
+            }
+        }
+        for card in &page.cards {
+            match &card.kind {
+                CardKind::Main(main) => {
+                    if main.bars.len() == 1 {
+                        has_main_with_bar = true;
+                    }
+                    if main.bars.len() >= 2 {
+                        has_main_with_bars = true;
+                    }
+                }
+                CardKind::Stats(stats) => {
+                    if let Some(footer) = &stats.footer {
+                        let down = footer
+                            .left
+                            .as_ref()
+                            .is_some_and(|side| side.marker == Some(Marker::Down));
+                        let up = footer
+                            .right
+                            .as_ref()
+                            .is_some_and(|side| side.marker == Some(Marker::Up));
+                        if down && up {
+                            has_stats_footer = true;
+                        }
+                    }
+                }
+                CardKind::List(list) => {
+                    if let ListSource::From { slice: Some(_), .. } = &list.source {
+                        has_list_from = true;
+                    }
+                }
+                CardKind::Spark(_) => has_spark = true,
+            }
+        }
+    }
+    assert!(
+        has_segments
+            && has_arcs
+            && has_legend
+            && has_center
+            && has_main_with_bar
+            && has_main_with_bars
+            && has_stats_footer
+            && has_list_from
+            && has_spark
+    );
 }

@@ -1,0 +1,269 @@
+pages:
+  - id: overview
+    title: OVERVIEW
+    ring:
+      segments: cpu_threads
+      seg_max: 100
+      seg_color: heat
+      legend:
+        - {icon: square, text: "Core"}
+        - {icon: dash, text: "% CPU"}
+        - {icon: dash, text: "CPU °C"}
+        - {icon: dash, text: "% RAM"}
+      arcs:
+        - {value: cpu_load, min: 0, max: 100, color: heat, radius: 80, width: 6}
+        - {value: cpu_temp, min: 30, max: 100, color: heat, radius: 70, width: 5}
+        - {value: mem_pct, min: 0, max: 100, color: heat, radius: 60, width: 5}
+      center:
+        label: "{cpu_name}"
+        big: {text: "{cpu_load:.0f}%", value: cpu_load}
+        line1: {text: "{cpu_temp:.0f}°C", value: cpu_temp}
+        line2: "{cpu_clock:.2f} GHz"
+    cards:
+      - kind: main
+        h: 92
+        title: "GPU · {gpu_name}"
+        big: {text: "{gpu_load:.0f}%", value: gpu_load}
+        mid: {text: "{gpu_temp:.0f}°C", value: gpu_temp}
+        right: ["{gpu_power:.0f} W", "{gpu_vram_used:.1f} / {gpu_vram_total:.0f} GB"]
+        bars:
+          - {label: GPU, value: gpu_load, max: 100, color: heat}
+          - {label: VRAM, value: gpu_vram_pct, max: 100, color: heat}
+      - kind: main
+        h: 92
+        title: RAM
+        big: {text: "{mem_pct:.0f}%", value: mem_pct}
+        mid: {text: "{swap_pct:.0f}% swap", value: swap_pct}
+        right: ["{mem_used:.1f} / {mem_total:.0f} GB"]
+        bar: {value: mem_pct, max: 100, color: heat}
+      - kind: stats
+        h: 88
+        title: DISKS · NETWORK
+        items:
+          - {label: Disk, text: "{disk_temp_max:.0f}°C", value: disk_temp_max}
+          - {label: Drives, text: "{disk_count}"}
+          - {label: IP, text: "{net_ip}"}
+          - {label: Nprocs, text: "{sys_procs}"}
+        footer:
+          left: {text: "{net_down_str}", marker: down}
+          right: {text: "{net_up_str}", marker: up}
+
+  - id: cpu
+    title: CPU
+    ring:
+      segments: cpu_threads
+      seg_max: 100
+      seg_color: heat
+      arcs:
+        - {value: cpu_load, min: 0, max: 100, color: heat, radius: 80, width: 6}
+        - {value: cpu_temp, min: 30, max: 100, color: heat, radius: 70, width: 5}
+      center:
+        label: "{cpu_name}"
+        big: {text: "{cpu_load:.0f}%", value: cpu_load}
+        line1: {text: "{cpu_temp:.0f}°C", value: cpu_temp}
+        line2: "{cpu_clock:.2f} GHz"
+    cards:
+      - kind: main
+        h: 92
+        title: PACKAGE TEMPERATURE
+        big: {text: "{cpu_temp:.0f}°C", value: cpu_temp}
+        mid: {text: "max {cpu_temp_max:.0f}°C", value: cpu_temp_max}
+        right: ["{cpu_clock:.2f} GHz", "{cpu_power:.0f} W"]
+        bar: {value: cpu_temp, min: 30, max: 100, color: heat}
+      - kind: stats
+        h: 88
+        title: CLOCKS · POWER
+        items:
+          - {label: Clock, text: "{cpu_clock:.2f} GHz"}
+          - {label: Power, text: "{cpu_power:.0f} W"}
+          - {label: Load, text: "{cpu_load:.0f}%", value: cpu_load}
+          - {label: Max, text: "{cpu_temp_max:.0f}°C", value: cpu_temp_max}
+      - kind: list
+        h: 92
+        title: TOP PROCESSES (CPU)
+        row_h: 22
+        rows_from: proc_cpu
+        slice: [0, 3]
+        row:
+          label: "{name}"
+          text: "{cpu:.1f}%"
+          value: cpu
+          bar: {value: cpu, max: 100, color: heat}
+
+  - id: gpu
+    title: GPU
+    ring:
+      arcs:
+        - {value: gpu_load, min: 0, max: 100, color: heat, radius: 80, width: 6}
+        - {value: gpu_vram_pct, min: 0, max: 100, color: heat, radius: 70, width: 5}
+        - {value: gpu_temp, min: 30, max: 100, color: heat, radius: 60, width: 5}
+      center:
+        label: "{gpu_name}"
+        big: {text: "{gpu_load:.0f}%", value: gpu_load}
+        line1: {text: "{gpu_temp:.0f}°C", value: gpu_temp}
+        line2: "{gpu_power:.0f} W"
+    cards:
+      - kind: main
+        h: 92
+        title: TEMPERATURE
+        big: {text: "{gpu_temp:.0f}°C", value: gpu_temp}
+        mid: {text: "load {gpu_load:.0f}%", value: gpu_load}
+        right: ["{gpu_clock:.0f} MHz", "{gpu_power:.0f} W"]
+        bar: {value: gpu_temp, min: 30, max: 100, color: heat}
+      - kind: main
+        h: 92
+        title: VRAM
+        big: {text: "{gpu_vram_pct:.0f}%", value: gpu_vram_pct}
+        right: ["{gpu_vram_used:.1f} / {gpu_vram_total:.0f} GB"]
+        bar: {value: gpu_vram_pct, max: 100, color: heat}
+      - kind: stats
+        h: 88
+        title: CLOCKS · POWER
+        items:
+          - {label: Core, text: "{gpu_clock:.0f} MHz"}
+          - {label: Load, text: "{gpu_load:.0f}%", value: gpu_load}
+          - {label: Power, text: "{gpu_power:.0f} W"}
+          - {label: Temp, text: "{gpu_temp:.0f}°C", value: gpu_temp}
+
+  - id: memory
+    title: MEMORY
+    ring:
+      arcs:
+        - {value: mem_pct, min: 0, max: 100, color: heat, radius: 80, width: 6}
+        - {value: swap_pct, min: 0, max: 100, color: cyan, radius: 68, width: 5}
+      center:
+        label: RAM
+        big: {text: "{mem_pct:.0f}%", value: mem_pct}
+        line1: "{mem_used:.1f} GB"
+        line2: "of {mem_total:.0f} GB"
+    cards:
+      - kind: main
+        h: 92
+        title: PHYSICAL RAM
+        big: {text: "{mem_pct:.0f}%", value: mem_pct}
+        right: ["{mem_used:.1f} / {mem_total:.0f} GB"]
+        bar: {value: mem_pct, max: 100, color: heat}
+      - kind: main
+        h: 88
+        title: SWAP
+        big: {text: "{swap_pct:.0f}%", value: swap_pct}
+        right: ["{swap_used:.1f} / {swap_total:.0f} GB"]
+        bar: {value: swap_pct, max: 100, color: cyan}
+      - kind: list
+        h: 92
+        title: TOP PROCESSES (RAM)
+        row_h: 22
+        rows_from: proc_mem
+        slice: [0, 3]
+        row:
+          label: "{name}"
+          text: "{mem_mb:.0f} MB"
+          value: mem
+          bar: {value: mem, max: 100, color: heat}
+
+  - id: disks
+    title: DISKS
+    ring:
+      segments: disk_temps
+      seg_max: 70
+      seg_warn: 55
+      seg_crit: 70
+      center:
+        label: DRIVES
+        big: {text: "{disk_temp_max:.0f}°C", value: disk_temp_max}
+        line1: "{disk_count} drives"
+        line2: "{net_iface}"
+    cards:
+      - kind: list
+        h: 92
+        title: DRIVES
+        row_h: 24
+        rows_from: disks
+        slice: [0, 4]
+        row:
+          label: "{name}"
+          text: "{used_pct:.0f}% · {used_gb:.0f}/{total_gb:.0f} GB"
+          value: temp
+          bar: {value: used_pct, max: 100, color: heat}
+      - kind: stats
+        h: 88
+        title: STORAGE
+        items:
+          - {label: Count, text: "{disk_count}"}
+          - {label: Hottest, text: "{disk_temp_max:.0f}°C", value: disk_temp_max}
+          - {label: IP, text: "{net_ip}"}
+          - {label: Procs, text: "{sys_procs}"}
+      - kind: main
+        h: 92
+        title: SINGLE DISK
+        big: {text: "{disk_temp_max:.0f}°C", value: disk_temp_max}
+        right: ["{disk_count} drives"]
+        bar: {value: disk_temp_max, min: 20, max: 80, color: heat}
+
+  - id: network
+    title: NETWORK
+    ring:
+      arcs:
+        - {value: net_down_pct, min: 0, max: 100, color: cyan, radius: 80, width: 6}
+        - {value: net_up_pct, min: 0, max: 100, color: magenta, radius: 68, width: 5}
+      center:
+        label: DOWNLOAD
+        big: "{net_down_str}"
+        line1: "{net_iface}"
+        line2: "UP {net_up_str}"
+    cards:
+      - kind: spark
+        h: 92
+        title: DOWNLOAD
+        big: "{net_down_str}"
+        history: net_down_hist
+        color: cyan
+      - kind: spark
+        h: 92
+        title: UPLOAD
+        big: "{net_up_str}"
+        history: net_up_hist
+        color: magenta
+      - kind: stats
+        h: 88
+        title: CONNECTION
+        items:
+          - {label: IP, text: "{net_ip}"}
+          - {label: Link, text: "{net_speed} Mbps"}
+          - {label: Down, text: "{net_down_str}"}
+          - {label: Up, text: "{net_up_str}"}
+
+  - id: system
+    title: SYSTEM
+    ring:
+      center:
+        label: "{date}"
+        big: "{time_s}"
+        big_px: 28
+        line1: "{uptime_str}"
+        line2: "{sys_procs} processes"
+    cards:
+      - kind: main
+        h: 92
+        title: UPTIME
+        big: "{uptime_str}"
+        right: ["{sys_procs} processes", "{load1:.2f} load"]
+      - kind: stats
+        h: 88
+        title: LOAD
+        items:
+          - {label: 1m, text: "{load1:.2f}"}
+          - {label: 5m, text: "{load5:.2f}"}
+          - {label: 15m, text: "{load15:.2f}"}
+          - {label: CPU, text: "{cpu_load:.0f}%", value: cpu_load}
+      - kind: list
+        h: 92
+        title: TOP PROCESSES (CPU)
+        row_h: 22
+        rows_from: proc_cpu
+        slice: [0, 3]
+        row:
+          label: "{name}"
+          text: "{cpu:.1f}%"
+          value: cpu
+          bar: {value: cpu, max: 100, color: heat}

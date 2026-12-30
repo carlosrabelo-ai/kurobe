@@ -1,3 +1,7 @@
+use std::fs;
+use std::io::ErrorKind;
+use std::path::Path;
+
 use serde_yaml::{Mapping, Value};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -950,4 +954,64 @@ pub fn parse_pages(text: &str) -> Result<Pages, String> {
         pages.push(parse_page(item, &mut seen)?);
     }
     Ok(Pages { pages })
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct LoadedPages {
+    pub pages: Pages,
+    pub warnings: Vec<String>,
+}
+
+pub fn builtin_pages_yaml() -> &'static str {
+    include_str!("../../examples/pages.yaml")
+}
+
+pub fn builtin_pages() -> Pages {
+    parse_pages(builtin_pages_yaml()).expect("builtin pages example is valid")
+}
+
+pub fn validate_pages_text(text: &str, source: &str, current: Option<&Pages>) -> LoadedPages {
+    match parse_pages(text) {
+        Ok(pages) => LoadedPages {
+            pages,
+            warnings: Vec::new(),
+        },
+        Err(reason) => {
+            let action = if current.is_some() {
+                "keeping previous configuration"
+            } else {
+                "using built-in example"
+            };
+            let pages = current.cloned().unwrap_or_else(builtin_pages);
+            LoadedPages {
+                pages,
+                warnings: vec![format!("pages: {source}: {reason}; {action}")],
+            }
+        }
+    }
+}
+
+pub fn load_pages_file(path: &Path, current: Option<&Pages>) -> LoadedPages {
+    match fs::read_to_string(path) {
+        Ok(text) => validate_pages_text(&text, &path.display().to_string(), current),
+        Err(error) if error.kind() == ErrorKind::NotFound => LoadedPages {
+            pages: builtin_pages(),
+            warnings: vec![format!(
+                "pages: {}: file not found; using built-in example",
+                path.display()
+            )],
+        },
+        Err(error) => {
+            let action = if current.is_some() {
+                "keeping previous configuration"
+            } else {
+                "using built-in example"
+            };
+            let pages = current.cloned().unwrap_or_else(builtin_pages);
+            LoadedPages {
+                pages,
+                warnings: vec![format!("pages: {}: {error}; {action}", path.display())],
+            }
+        }
+    }
 }
