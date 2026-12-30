@@ -1,0 +1,9 @@
+colors:
+  bg: "#0d0618"
+  panel: "#1a1230"
+  border: "#3a2a5e"
+  cyan: "#7af7ff"
+  blue: "#8b9dff"
+  green: "#7affb0"
+  magenta: "#ff7ae0"
+scale: [50, 60, 100]

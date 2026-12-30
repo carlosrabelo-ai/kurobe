@@ -1,3 +1,7 @@
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use kurobe::config::model::ThemeOverrides;
 use kurobe::config::pages::TextSpec;
 use kurobe::gfx::canvas::{Canvas, Rgba};
 use kurobe::render::format::{
@@ -8,7 +12,7 @@ use kurobe::render::palette::{
     spectrum_color,
 };
 use kurobe::render::text::{TextAlign, draw_text, glyph_rows, text_height, text_width};
-use kurobe::render::theme::Theme;
+use kurobe::render::theme::{BUILTIN_THEMES, Theme, builtin_theme_yaml, load_theme};
 use kurobe::sensors::MetricValue;
 
 #[test]
@@ -354,4 +358,190 @@ fn bitmap_font_measurement_and_clipping() {
             .iter()
             .any(|&pixel| pixel != Rgba::rgb(0, 0, 0))
     );
+}
+
+#[test]
+fn theme_defaults_presets_and_overrides() {
+    let theme = Theme::default();
+    assert_eq!(theme.colors.white, parse_color("#f5f5f5").unwrap());
+    assert_eq!(theme.colors.dim, parse_color("#8a8a99").unwrap());
+    assert_eq!(theme.colors.cyan, parse_color("#00d7ff").unwrap());
+    assert_eq!(theme.colors.blue, parse_color("#5f87ff").unwrap());
+    assert_eq!(theme.colors.green, parse_color("#5fdf5f").unwrap());
+    assert_eq!(theme.colors.yellow, parse_color("#ffd75f").unwrap());
+    assert_eq!(theme.colors.orange, parse_color("#ffaf00").unwrap());
+    assert_eq!(theme.colors.magenta, parse_color("#ff5fff").unwrap());
+    assert_eq!(theme.colors.red, parse_color("#ff5f5f").unwrap());
+    assert_eq!(theme.colors.panel, parse_color("#14141f").unwrap());
+    assert_eq!(theme.colors.border, parse_color("#2e2e44").unwrap());
+    assert_eq!(theme.colors.bg, parse_color("#0a0a12").unwrap());
+    assert_eq!(theme.scale, [50.0, 60.0, 100.0]);
+    assert_eq!(theme.background, None);
+    assert_eq!(theme.logos, None);
+
+    assert_eq!(BUILTIN_THEMES, &["default", "nebula", "ember"]);
+    for name in BUILTIN_THEMES {
+        assert!(builtin_theme_yaml(name).is_some());
+    }
+    assert!(builtin_theme_yaml("missing").is_none());
+
+    let empty_dir = tempfile::tempdir().unwrap();
+    let mut warnings = Vec::new();
+    let default_loaded = load_theme(&ThemeOverrides::default(), empty_dir.path(), &mut warnings);
+    assert!(warnings.is_empty());
+    assert_eq!(default_loaded, theme);
+
+    let nebula_loaded = load_theme(
+        &ThemeOverrides {
+            preset: "nebula".to_string(),
+            ..ThemeOverrides::default()
+        },
+        empty_dir.path(),
+        &mut warnings,
+    );
+    assert!(warnings.is_empty());
+    assert_eq!(nebula_loaded.colors.bg, parse_color("#0d0618").unwrap());
+    assert_eq!(nebula_loaded.colors.cyan, parse_color("#7af7ff").unwrap());
+    assert_ne!(nebula_loaded, theme);
+
+    let ember_loaded = load_theme(
+        &ThemeOverrides {
+            preset: "ember".to_string(),
+            ..ThemeOverrides::default()
+        },
+        empty_dir.path(),
+        &mut warnings,
+    );
+    assert!(warnings.is_empty());
+    assert_eq!(ember_loaded.colors.bg, parse_color("#120a06").unwrap());
+    assert_eq!(ember_loaded.colors.orange, parse_color("#ff9a3c").unwrap());
+    assert_ne!(ember_loaded, theme);
+
+    let override_dir = tempfile::tempdir().unwrap();
+    let themes_dir = override_dir.path().join("themes");
+    std::fs::create_dir_all(&themes_dir).unwrap();
+    std::fs::write(
+        themes_dir.join("default.yaml"),
+        "colors:\n  bg: \"#112233\"\nscale: [40, 50, 90]\n",
+    )
+    .unwrap();
+    let mut warnings = Vec::new();
+    let overridden = load_theme(
+        &ThemeOverrides::default(),
+        override_dir.path(),
+        &mut warnings,
+    );
+    assert!(warnings.is_empty());
+    assert_eq!(overridden.colors.bg, parse_color("#112233").unwrap());
+    assert_eq!(overridden.scale, [40.0, 50.0, 90.0]);
+
+    let mut warnings = Vec::new();
+    let missing = load_theme(
+        &ThemeOverrides {
+            preset: "missing".to_string(),
+            ..ThemeOverrides::default()
+        },
+        empty_dir.path(),
+        &mut warnings,
+    );
+    assert_eq!(
+        warnings,
+        vec!["config: theme.preset: 'missing' not found; using default".to_string()]
+    );
+    assert_eq!(missing, Theme::default());
+
+    let bad_dir = tempfile::tempdir().unwrap();
+    let bad_themes = bad_dir.path().join("themes");
+    std::fs::create_dir_all(&bad_themes).unwrap();
+    std::fs::write(bad_themes.join("bad.yaml"), "colors: []\n").unwrap();
+    let mut warnings = Vec::new();
+    let bad = load_theme(
+        &ThemeOverrides {
+            preset: "bad".to_string(),
+            ..ThemeOverrides::default()
+        },
+        bad_dir.path(),
+        &mut warnings,
+    );
+    assert_eq!(
+        warnings,
+        vec![
+            "config: theme.preset: 'bad' could not be loaded (colors must be a mapping); using default"
+                .to_string()
+        ]
+    );
+    assert_eq!(bad, Theme::default());
+
+    let mut colors = BTreeMap::new();
+    colors.insert("bg".to_string(), "nope".to_string());
+    colors.insert("wat".to_string(), "#ffffff".to_string());
+    let mut warnings = Vec::new();
+    let invalid = load_theme(
+        &ThemeOverrides {
+            colors,
+            ..ThemeOverrides::default()
+        },
+        empty_dir.path(),
+        &mut warnings,
+    );
+    assert_eq!(invalid.colors.bg, theme.colors.bg);
+    assert_eq!(
+        warnings,
+        vec![
+            "config: theme.colors.bg: 'nope' is not a #RRGGBB color; using #0a0a12".to_string(),
+            "config: theme.colors.wat: unknown theme color; ignoring".to_string(),
+        ]
+    );
+
+    assert_eq!(parse_color("#ff00aa").unwrap(), Rgba::rgb(255, 0, 170));
+    assert_eq!(
+        parse_color("ff00aa").unwrap_err(),
+        "invalid color: ff00aa (expected #RRGGBB)"
+    );
+    assert_eq!(
+        parse_color("#fff").unwrap_err(),
+        "invalid color: #fff (expected #RRGGBB)"
+    );
+    assert_eq!(
+        parse_color("#gggggg").unwrap_err(),
+        "invalid color: #gggggg (expected #RRGGBB)"
+    );
+}
+
+#[test]
+fn theme_asset_resolution_and_logo_override() {
+    let directory = tempfile::tempdir().unwrap();
+    let config_dir = directory.path();
+    let mut warnings = Vec::new();
+    let theme = load_theme(
+        &ThemeOverrides {
+            background: Some(PathBuf::from("bg.png")),
+            logos: Some(vec!["a.png".to_string(), "/abs/logo.png".to_string()]),
+            ..ThemeOverrides::default()
+        },
+        config_dir,
+        &mut warnings,
+    );
+    assert!(warnings.is_empty());
+    assert_eq!(theme.background, Some(config_dir.join("bg.png")));
+    assert_eq!(
+        theme.logos,
+        Some(vec![
+            config_dir.join("a.png"),
+            PathBuf::from("/abs/logo.png"),
+        ])
+    );
+
+    let theme = load_theme(
+        &ThemeOverrides {
+            background: Some(PathBuf::from("/abs/bg.png")),
+            logos: Some(vec!["rel.png".to_string()]),
+            ..ThemeOverrides::default()
+        },
+        config_dir,
+        &mut warnings,
+    );
+    assert!(warnings.is_empty());
+    assert_eq!(theme.background, Some(PathBuf::from("/abs/bg.png")));
+    assert_eq!(theme.logos, Some(vec![config_dir.join("rel.png")]));
 }

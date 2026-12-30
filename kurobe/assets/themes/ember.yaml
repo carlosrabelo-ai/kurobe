@@ -1,0 +1,8 @@
+colors:
+  bg: "#120a06"
+  panel: "#241410"
+  border: "#5a3122"
+  yellow: "#ffd166"
+  orange: "#ff9a3c"
+  red: "#ff4d3c"
+scale: [50, 60, 100]
