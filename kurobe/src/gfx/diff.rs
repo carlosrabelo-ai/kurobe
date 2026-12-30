@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fmt::{self, Formatter};
 
 use crate::gfx::rgb565::Rgb565Frame;
@@ -216,4 +217,99 @@ pub fn changed_tiles(
         }
     }
     Ok(TileMask { cols, rows, tiles })
+}
+
+fn merge_tile_mask(mask: &TileMask, tile_px: u32, gap_tiles: u32) -> Vec<Rect> {
+    let gap_limit = gap_tiles as usize;
+    let mut open: BTreeMap<(u32, u32), (u32, u32)> = BTreeMap::new();
+    let mut rects: Vec<Rect> = Vec::new();
+    for ty in 0..mask.rows {
+        let mut spans: Vec<(u32, u32)> = Vec::new();
+        let mut span_start: Option<usize> = None;
+        let mut span_last = 0usize;
+        let row = &mask.tiles[ty * mask.cols..(ty + 1) * mask.cols];
+        for (tx, &changed) in row.iter().enumerate() {
+            if !changed {
+                continue;
+            }
+            if let Some(first) = span_start {
+                if tx - span_last > gap_limit.saturating_add(1) {
+                    spans.push((first as u32 * tile_px, (span_last as u32 + 1) * tile_px));
+                    span_start = Some(tx);
+                }
+                span_last = tx;
+            } else {
+                span_start = Some(tx);
+                span_last = tx;
+            }
+        }
+        if let Some(first) = span_start {
+            spans.push((first as u32 * tile_px, (span_last as u32 + 1) * tile_px));
+        }
+
+        let y0 = ty as u32 * tile_px;
+        let y1 = y0 + tile_px;
+        let mut current: BTreeMap<(u32, u32), (u32, u32)> = BTreeMap::new();
+        for (x0, x1) in spans {
+            let start_y = open.remove(&(x0, x1)).map_or(y0, |(old_y0, _)| old_y0);
+            current.insert((x0, x1), (start_y, y1));
+        }
+        for ((x0, x1), (ry0, ry1)) in open {
+            rects.push(Rect {
+                x: x0,
+                y: ry0,
+                w: x1 - x0,
+                h: ry1 - ry0,
+            });
+        }
+        open = current;
+    }
+    for ((x0, x1), (ry0, ry1)) in open {
+        rects.push(Rect {
+            x: x0,
+            y: ry0,
+            w: x1 - x0,
+            h: ry1 - ry0,
+        });
+    }
+    rects.sort_by_key(|rect| (rect.y, rect.x));
+    rects
+}
+
+fn trim_rect(prev: &Rgb565Frame, cur: &Rgb565Frame, rect: Rect) -> Option<Rect> {
+    let mut bounds: Option<(u32, u32, u32, u32)> = None;
+    for y in rect.y..rect.y + rect.h {
+        for x in rect.x..rect.x + rect.w {
+            if prev.pixel(x, y) != cur.pixel(x, y) {
+                bounds = Some(match bounds {
+                    Some((min_x, min_y, max_x, max_y)) => {
+                        (min_x.min(x), min_y.min(y), max_x.max(x), max_y.max(y))
+                    }
+                    None => (x, y, x, y),
+                });
+            }
+        }
+    }
+    bounds.map(|(min_x, min_y, max_x, max_y)| Rect {
+        x: min_x,
+        y: min_y,
+        w: max_x - min_x + 1,
+        h: max_y - min_y + 1,
+    })
+}
+
+pub fn diff_rects(
+    prev: &Rgb565Frame,
+    cur: &Rgb565Frame,
+    cfg: &DiffConfig,
+) -> Result<Vec<Rect>, DiffError> {
+    let mask = changed_tiles(prev, cur, cfg.tile_px)?;
+    let gap_tiles = cfg.merge_gap_px / cfg.tile_px;
+    let raw = merge_tile_mask(&mask, cfg.tile_px, gap_tiles);
+    let mut rects: Vec<Rect> = raw
+        .into_iter()
+        .filter_map(|rect| trim_rect(prev, cur, rect))
+        .collect();
+    rects.sort_by_key(|rect| (rect.y, rect.x));
+    Ok(rects)
 }

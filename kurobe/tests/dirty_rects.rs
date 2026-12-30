@@ -1,4 +1,4 @@
-use kurobe::gfx::diff::{DiffConfig, DiffError, Rect, TileMask, changed_tiles};
+use kurobe::gfx::diff::{DiffConfig, DiffError, Rect, TileMask, changed_tiles, diff_rects};
 use kurobe::gfx::rgb565::Rgb565Frame;
 
 fn frame(width: u16, height: u16, fill: u16) -> Rgb565Frame {
@@ -149,4 +149,159 @@ fn rect_byte_accounting() {
     assert_eq!(rect.pixel_count(), 100);
     assert_eq!(rect.payload_bytes(), 200);
     assert_eq!(rect.wire_bytes(), 206);
+}
+
+#[test]
+fn single_changed_pixel_produces_trimmed_one_by_one_rect() {
+    let prev = frame(320, 480, 0);
+    let mut cur = prev.clone();
+    cur.pixels[20 * 320 + 10] = 0xF800;
+    let rects = diff_rects(&prev, &cur, &DiffConfig::default()).unwrap();
+    assert_eq!(
+        rects,
+        vec![Rect {
+            x: 10,
+            y: 20,
+            w: 1,
+            h: 1
+        }]
+    );
+}
+
+#[test]
+fn horizontal_gap_within_merge_gap_merges() {
+    let prev = frame(20, 10, 0);
+    let mut cur = prev.clone();
+    cur.pixels[4 * 20 + 2] = 1;
+    cur.pixels[4 * 20 + 7] = 1;
+    let rects = diff_rects(&prev, &cur, &DiffConfig::default()).unwrap();
+    assert_eq!(
+        rects,
+        vec![Rect {
+            x: 2,
+            y: 4,
+            w: 6,
+            h: 1
+        }]
+    );
+
+    let prev = frame(20, 10, 0);
+    let mut cur = prev.clone();
+    cur.pixels[4 * 20 + 2] = 1;
+    cur.pixels[4 * 20 + 12] = 1;
+    let rects = diff_rects(&prev, &cur, &DiffConfig::default()).unwrap();
+    assert_eq!(
+        rects,
+        vec![
+            Rect {
+                x: 2,
+                y: 4,
+                w: 1,
+                h: 1
+            },
+            Rect {
+                x: 12,
+                y: 4,
+                w: 1,
+                h: 1
+            }
+        ]
+    );
+}
+
+#[test]
+fn identical_spans_merge_vertically() {
+    let prev = frame(20, 8, 0);
+    let mut cur = prev.clone();
+    cur.pixels[2] = 1;
+    cur.pixels[2 * 20 + 2] = 1;
+    let rects = diff_rects(&prev, &cur, &DiffConfig::default()).unwrap();
+    assert_eq!(
+        rects,
+        vec![Rect {
+            x: 2,
+            y: 0,
+            w: 1,
+            h: 3
+        }]
+    );
+
+    let prev = frame(20, 8, 0);
+    let mut cur = prev.clone();
+    cur.pixels[2] = 1;
+    cur.pixels[2 * 20 + 4] = 1;
+    let rects = diff_rects(&prev, &cur, &DiffConfig::default()).unwrap();
+    assert_eq!(
+        rects,
+        vec![
+            Rect {
+                x: 2,
+                y: 0,
+                w: 1,
+                h: 1
+            },
+            Rect {
+                x: 4,
+                y: 2,
+                w: 1,
+                h: 1
+            }
+        ]
+    );
+}
+
+#[test]
+fn rects_are_sorted_top_to_bottom_then_left_to_right() {
+    let prev = frame(64, 40, 0);
+    let mut cur = prev.clone();
+    for (x, y) in [(40u32, 20u32), (4, 30), (10, 20), (2, 4)] {
+        cur.pixels[(y * 64 + x) as usize] = 1;
+    }
+    let rects = diff_rects(&prev, &cur, &DiffConfig::default()).unwrap();
+    assert_eq!(
+        rects,
+        vec![
+            Rect {
+                x: 2,
+                y: 4,
+                w: 1,
+                h: 1
+            },
+            Rect {
+                x: 10,
+                y: 20,
+                w: 1,
+                h: 1
+            },
+            Rect {
+                x: 40,
+                y: 20,
+                w: 1,
+                h: 1
+            },
+            Rect {
+                x: 4,
+                y: 30,
+                w: 1,
+                h: 1
+            }
+        ]
+    );
+}
+
+#[test]
+fn trims_rect_to_changed_pixel_bounding_box() {
+    let prev = frame(16, 16, 0);
+    let mut cur = prev.clone();
+    cur.pixels[7 * 16 + 5] = 1;
+    let rects = diff_rects(&prev, &cur, &DiffConfig::default()).unwrap();
+    assert_eq!(
+        rects,
+        vec![Rect {
+            x: 5,
+            y: 7,
+            w: 1,
+            h: 1
+        }]
+    );
 }
