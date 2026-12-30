@@ -1,4 +1,12 @@
-use kurobe::config::model::{Config, NightConfig, NightMode, TimeOfDay};
+use kurobe::config::model::{AwayConfig, Config, LayoutConfig, NightConfig, NightMode, TimeOfDay};
+use kurobe::gfx::canvas::Rgba;
+use kurobe::gfx::png::write_png;
+use kurobe::gfx::rotate::Rotation;
+use kurobe::render::pages::ImageCache;
+use kurobe::render::theme::Theme;
+use kurobe::runtime::away::{
+    AwayReason, ShutdownSignalKind, away_frame, render_away, shutdown_signal_reason,
+};
 use kurobe::runtime::schedule::{
     NightEffect, PowerCommand, PowerController, PowerInput, night_active, night_effect,
     validate_night_window,
@@ -219,4 +227,130 @@ fn power_user_off_page_wake_and_away_precedence() {
             .unwrap(),
         vec![PowerCommand::ScreenOff]
     );
+}
+
+#[test]
+fn away_render_and_frame_rotation() {
+    let config = AwayConfig::default();
+    let theme = Theme::default();
+    let layout = LayoutConfig::default();
+    let mut images = ImageCache::new();
+    assert_eq!(
+        away_frame(
+            &AwayConfig {
+                enabled: false,
+                ..config.clone()
+            },
+            AwayReason::Lock,
+            &theme,
+            &layout,
+            Rotation::Deg90,
+            &mut images,
+        ),
+        None
+    );
+    let frame = away_frame(
+        &config,
+        AwayReason::Lock,
+        &theme,
+        &layout,
+        Rotation::Deg90,
+        &mut images,
+    )
+    .unwrap();
+    assert_eq!((frame.width, frame.height), (320, 480));
+    let frame = away_frame(
+        &config,
+        AwayReason::Shutdown,
+        &theme,
+        &layout,
+        Rotation::Deg0,
+        &mut images,
+    )
+    .unwrap();
+    assert_eq!((frame.width, frame.height), (480, 320));
+
+    let canvas = render_away(&config, AwayReason::Sleep, &theme, &layout, &mut images);
+    assert_eq!(canvas.width(), 480);
+    assert_eq!(canvas.height(), 320);
+    assert!(images.warnings().is_empty(), "{:?}", images.warnings());
+    let background = theme.colors.bg;
+    assert!(
+        (120..190)
+            .flat_map(|y| (40..440).map(move |x| (x, y)))
+            .any(|(x, y)| canvas.get(x, y) != Some(background))
+    );
+    assert!(
+        (205..235)
+            .flat_map(|y| (40..440).map(move |x| (x, y)))
+            .any(|(x, y)| canvas.get(x, y) != Some(background))
+    );
+
+    let directory = tempfile::tempdir().unwrap();
+    let background_path = directory.path().join("bg.png");
+    write_png(
+        &background_path,
+        &kurobe::gfx::canvas::Canvas::new(20, 10, Rgba::rgb(10, 200, 30)).unwrap(),
+    )
+    .unwrap();
+    let logo_path = directory.path().join("logo.png");
+    write_png(
+        &logo_path,
+        &kurobe::gfx::canvas::Canvas::new(20, 10, Rgba::rgb(255, 0, 0)).unwrap(),
+    )
+    .unwrap();
+    let assets_theme = Theme {
+        background: Some(background_path),
+        logos: Some(vec![logo_path.clone(), logo_path]),
+        ..Theme::default()
+    };
+    let mut images = ImageCache::new();
+    let canvas = render_away(
+        &config,
+        AwayReason::Lock,
+        &assets_theme,
+        &layout,
+        &mut images,
+    );
+    assert!(images.warnings().is_empty(), "{:?}", images.warnings());
+    assert_eq!(canvas.get(240, 50), Some(Rgba::rgb(10, 200, 30)));
+    assert_eq!(canvas.get(20, 300), Some(Rgba::rgb(255, 0, 0)));
+    assert_eq!(canvas.get(200, 300), Some(Rgba::rgb(255, 0, 0)));
+
+    let missing = directory.path().join("missing.png");
+    let missing_theme = Theme {
+        background: Some(missing.clone()),
+        logos: Some(vec![missing.clone()]),
+        ..Theme::default()
+    };
+    let mut images = ImageCache::new();
+    let canvas = render_away(
+        &config,
+        AwayReason::Lock,
+        &missing_theme,
+        &layout,
+        &mut images,
+    );
+    assert_eq!(canvas.width(), 480);
+    assert_eq!(images.warnings().len(), 1);
+    assert!(images.warnings()[0].starts_with(&format!(
+        "render: failed to read png {}: ",
+        missing.display()
+    )));
+}
+
+#[test]
+fn shutdown_signal_reason_maps_all_kinds() {
+    for kind in [
+        ShutdownSignalKind::Sigint,
+        ShutdownSignalKind::Sigterm,
+        ShutdownSignalKind::CtrlC,
+        ShutdownSignalKind::CtrlBreak,
+        ShutdownSignalKind::CtrlClose,
+    ] {
+        assert_eq!(shutdown_signal_reason(kind), AwayReason::Shutdown);
+    }
+    assert_eq!(AwayReason::Lock.subtitle(), "screen locked");
+    assert_eq!(AwayReason::Sleep.subtitle(), "sleeping");
+    assert_eq!(AwayReason::Shutdown.subtitle(), "shutting down");
 }

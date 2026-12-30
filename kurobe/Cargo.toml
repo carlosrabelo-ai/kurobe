@@ -15,6 +15,7 @@ path = "src/main.rs"
 chrono = { version = "0.4", features = ["clock"] }
 clap = { version = "4", features = ["derive"] }
 crossbeam-channel = "0.5"
+ctrlc = { version = "3", features = ["termination"] }
 notify = "6"
 nvml-wrapper = { version = "0.10", optional = true }
 png = "0.17"

@@ -86,7 +86,7 @@ impl Default for ImageCache {
     }
 }
 
-fn draw_cover(canvas: &mut Canvas, image: &Canvas) {
+pub(crate) fn draw_cover(canvas: &mut Canvas, image: &Canvas) {
     let source_w = image.width() as f64;
     let source_h = image.height() as f64;
     if source_w <= 0.0 || source_h <= 0.0 {
@@ -112,7 +112,7 @@ fn draw_cover(canvas: &mut Canvas, image: &Canvas) {
     }
 }
 
-fn draw_logo(canvas: &mut Canvas, image: &Canvas, x: u32, y: u32, target_h: u32) {
+pub(crate) fn draw_logo(canvas: &mut Canvas, image: &Canvas, x: u32, y: u32, target_h: u32) {
     let width = image.width();
     let height = image.height();
     if width == 0 || height == 0 || target_h == 0 {
