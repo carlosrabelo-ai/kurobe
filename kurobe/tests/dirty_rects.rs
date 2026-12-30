@@ -1,5 +1,6 @@
 use kurobe::gfx::diff::{
-    DiffConfig, DiffError, Rect, TileMask, changed_tiles, diff_classes, diff_rects, split_rect,
+    DiffConfig, DiffError, HealingBand, Rect, TileMask, changed_tiles, diff_classes, diff_rects,
+    split_rect,
 };
 use kurobe::gfx::rgb565::Rgb565Frame;
 
@@ -453,4 +454,41 @@ fn split_rect_respects_max_block_px() {
         )
         .is_empty()
     );
+}
+
+#[test]
+fn healing_band_cycles_full_panel() {
+    let mut band = HealingBand::new(8);
+    assert!(band.enabled());
+    assert_eq!(band.rows(), 8);
+    assert_eq!(band.current_y(), 0);
+    let mut ys = Vec::new();
+    for _ in 0..60 {
+        let current_y = band.current_y();
+        let peeked = band.peek_rect(320, 480).unwrap();
+        assert_eq!(
+            peeked,
+            Rect {
+                x: 0,
+                y: current_y,
+                w: 320,
+                h: 8
+            }
+        );
+        assert_eq!(band.current_y(), current_y);
+        let next = band.next_rect(320, 480).unwrap();
+        assert_eq!(next, peeked);
+        ys.push(next.y);
+    }
+    let expected: Vec<u32> = (0..60).map(|index| index * 8).collect();
+    assert_eq!(ys, expected);
+    assert_eq!(band.current_y(), 0);
+    assert_eq!(band.next_rect(320, 480).unwrap().y, 0);
+
+    let mut disabled = HealingBand::new(0);
+    assert!(!disabled.enabled());
+    assert_eq!(disabled.rows(), 0);
+    assert_eq!(disabled.current_y(), 0);
+    assert_eq!(disabled.peek_rect(320, 480), None);
+    assert_eq!(disabled.next_rect(320, 480), None);
 }

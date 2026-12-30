@@ -415,3 +415,47 @@ pub fn split_rect(rect: Rect, max_block_px: u32) -> Vec<Rect> {
     }
     blocks
 }
+
+pub struct HealingBand {
+    rows: u32,
+    y: u32,
+}
+
+impl HealingBand {
+    pub fn new(rows: u32) -> Self {
+        Self { rows, y: 0 }
+    }
+
+    pub fn enabled(&self) -> bool {
+        self.rows > 0
+    }
+
+    pub fn rows(&self) -> u32 {
+        self.rows
+    }
+
+    pub fn current_y(&self) -> u32 {
+        self.y
+    }
+
+    pub fn peek_rect(&self, panel_w: u32, panel_h: u32) -> Option<Rect> {
+        if self.rows == 0 {
+            return None;
+        }
+        let height = self.rows.min(panel_h.saturating_sub(self.y));
+        Some(Rect {
+            x: 0,
+            y: self.y,
+            w: panel_w,
+            h: height,
+        })
+    }
+
+    pub fn next_rect(&mut self, panel_w: u32, panel_h: u32) -> Option<Rect> {
+        let rect = self.peek_rect(panel_w, panel_h)?;
+        if panel_h > 0 {
+            self.y = (self.y + self.rows) % panel_h;
+        }
+        Some(rect)
+    }
+}
