@@ -1,6 +1,7 @@
 pub mod disks;
 pub mod gpu;
 pub mod hwmon;
+pub mod linux;
 pub mod mock;
 pub mod network;
 pub mod procfs;

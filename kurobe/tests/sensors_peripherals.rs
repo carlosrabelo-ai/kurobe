@@ -9,6 +9,7 @@ use kurobe::sensors::hwmon::{
     HwmonDevice, HwmonTemp, cpu_clock_from_sysfs, cpu_temp_and_power, discover_hwmon,
     parse_freq_input, parse_power_input, parse_temp_input, resolve_cpu_clock,
 };
+use kurobe::sensors::linux::{LinuxCollector, PollConfig, is_due};
 use kurobe::sensors::network::{
     NetIfaceRaw, NetworkRateSampler, choose_interface, is_virtual_interface, list_interfaces,
     read_interface,
@@ -528,4 +529,77 @@ fn amd_gpu_fixture_metrics() {
 fn gpu_missing_returns_none() {
     let fixture = tempfile::tempdir().unwrap();
     assert_eq!(read_gpu(fixture.path()), None);
+}
+
+#[test]
+fn poll_config_defaults_match_documented_values() {
+    let config = PollConfig::default();
+    assert_eq!(config.fast_s, 1.0);
+    assert_eq!(config.storage_s, 10.0);
+    assert_eq!(config.procs_s, 3.0);
+    assert_eq!(config.network_interface, "auto");
+}
+
+#[test]
+fn is_due_cadence_checks() {
+    assert!(is_due(None, 0, 1.0));
+    assert!(is_due(Some(1000), 2250, 1.25));
+    assert!(!is_due(Some(1000), 2249, 1.25));
+    assert!(is_due(Some(1000), 1000, 0.0));
+    assert!(is_due(Some(1000), 1000, -1.0));
+    assert!(!is_due(Some(0), 999, 1.0));
+    assert!(is_due(Some(0), 1000, 1.0));
+}
+
+#[test]
+fn linux_collector_tolerates_missing_proc_files() {
+    let proc_dir = tempfile::tempdir().unwrap();
+    let sys_dir = tempfile::tempdir().unwrap();
+    let mut collector = LinuxCollector::new(
+        proc_dir.path().to_path_buf(),
+        sys_dir.path().to_path_buf(),
+        PollConfig::default(),
+    );
+    let snapshot = collector.collect(12_345);
+    assert_eq!(snapshot.captured_at_ms, 12_345);
+    assert_eq!(snapshot.cpu.name, "CPU");
+    assert_eq!(snapshot.cpu.load_pct, 0.0);
+    assert!(snapshot.cpu.threads.is_empty());
+    assert_eq!(snapshot.cpu.temp_c, None);
+    assert_eq!(snapshot.cpu.temp_max_c, None);
+    assert_eq!(snapshot.cpu.clock_ghz, None);
+    assert_eq!(snapshot.cpu.power_w, None);
+    assert_eq!(snapshot.memory.total_bytes, 0);
+    assert_eq!(snapshot.memory.pct, 0.0);
+    assert_eq!(snapshot.network.iface, "none");
+    assert_eq!(snapshot.gpu, None);
+    assert_eq!(snapshot.system.uptime_s, 0);
+    assert_eq!(snapshot.system.load_avg, [0.0, 0.0, 0.0]);
+    assert!(snapshot.system.now_unix > 0);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_collector_live_invariants() {
+    let mut collector = LinuxCollector::new(
+        PathBuf::from("/proc"),
+        PathBuf::from("/sys"),
+        PollConfig::default(),
+    );
+    let first = collector.collect(1_000);
+    assert!(first.memory.total_bytes > 0);
+    assert!((0.0..=100.0).contains(&first.cpu.load_pct));
+    assert!(!first.cpu.threads.is_empty());
+    assert!(first.cpu.threads.iter().all(|value| value.is_finite()));
+    assert!(first.system.now_unix > 0);
+
+    let second = collector.collect(2_000);
+    assert!(second.memory.total_bytes > 0);
+    assert!(second.cpu.load_pct.is_finite());
+    assert!((0.0..=100.0).contains(&second.cpu.load_pct));
+    assert!(!second.cpu.threads.is_empty());
+    assert!(second.cpu.threads.iter().all(|value| value.is_finite()));
+    assert!(second.memory.pct.is_finite());
+    assert!(second.system.load_avg.iter().all(|value| value.is_finite()));
+    assert!(second.system.now_unix > 0);
 }
