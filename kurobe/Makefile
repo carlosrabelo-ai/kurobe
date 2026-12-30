@@ -2,7 +2,7 @@ MAKEFLAGS += --no-print-directory
 
 .DEFAULT_GOAL := help
 
-.PHONY: build build-linux build-windows help setup
+.PHONY: build build-linux build-windows check help run setup
 
 help: ## Show available targets
 	@echo "kurobe - Available targets"
@@ -22,3 +22,9 @@ build-linux: ## Release build for Linux into target/release/
 
 build-windows: ## Release build for Windows into target/release/ (requires cross toolchain)
 	@../.make/build-windows.sh
+
+run: ## Run debug binary
+	@../.make/run.sh
+
+check: ## Type-check with cargo check
+	@../.make/check.sh
