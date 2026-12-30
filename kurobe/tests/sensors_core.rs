@@ -1,4 +1,5 @@
 use kurobe::sensors::mock::mock_snapshot;
+use kurobe::sensors::procfs::{CpuLoadSampler, CpuTimes, ProcStat, parse_proc_stat};
 use kurobe::sensors::{
     DiskMetrics, KNOWN_KEYS, MetricValue, NetworkMetrics, Snapshot, SystemMetrics, bytes_to_gib,
     format_rate, format_uptime,
@@ -279,4 +280,89 @@ fn missing_gpu_keys_are_unavailable() {
     for key in gpu_keys {
         assert_eq!(snapshot.get(key), MetricValue::Unavailable, "key {key}");
     }
+}
+
+#[test]
+fn parse_proc_stat_global_and_per_cpu() {
+    let fixture = "\
+cpu  100 20 30 400 5 6 7 8 13 14
+cpu0 50 10 15 200 2 3 4 5 6 7
+cpu1 30 5 10 100 1 2 3 2 4 3
+cpu3 20 5 5 100 2 1 0 1 3 4
+intr 123
+ctxt 456
+";
+    let stat = parse_proc_stat(fixture).unwrap();
+    assert_eq!(
+        stat.global,
+        CpuTimes {
+            user: 100,
+            nice: 20,
+            system: 30,
+            idle: 400,
+            iowait: 5,
+            irq: 6,
+            softirq: 7,
+            steal: 8,
+            guest: 13,
+            guest_nice: 14,
+        }
+    );
+    assert_eq!(stat.global.total(), 576);
+    assert_eq!(stat.global.idle_total(), 405);
+    assert_eq!(stat.per_cpu.len(), 3);
+    assert_eq!(
+        stat.per_cpu[0],
+        CpuTimes {
+            user: 50,
+            nice: 10,
+            system: 15,
+            idle: 200,
+            iowait: 2,
+            irq: 3,
+            softirq: 4,
+            steal: 5,
+            guest: 6,
+            guest_nice: 7,
+        }
+    );
+    assert_eq!(stat.per_cpu[1].user, 30);
+    assert_eq!(stat.per_cpu[1].idle, 100);
+    assert_eq!(stat.per_cpu[2].user, 20);
+    assert_eq!(stat.per_cpu[2].idle, 100);
+
+    let error = parse_proc_stat("cpu0 1 2 3 4\nintr 0\n").unwrap_err();
+    assert_eq!(error, "missing global cpu line in /proc/stat");
+    let error = parse_proc_stat("cpu 1 2 x 4\n").unwrap_err();
+    assert_eq!(error, "invalid /proc/stat line: cpu 1 2 x 4");
+    let error = parse_proc_stat("cpu 1 2 3\n").unwrap_err();
+    assert_eq!(error, "invalid /proc/stat line: cpu 1 2 3");
+}
+
+#[test]
+fn cpu_load_sampler_first_sample_zero_then_delta() {
+    let times = |user: u64, idle: u64| CpuTimes {
+        user,
+        idle,
+        ..CpuTimes::default()
+    };
+    let mut sampler = CpuLoadSampler::new();
+    let first = sampler.update(ProcStat {
+        global: times(100, 900),
+        per_cpu: vec![times(50, 450), times(50, 450)],
+    });
+    assert_eq!(first.load_pct, 0.0);
+    assert_eq!(first.threads, vec![0.0, 0.0]);
+
+    let second_proc = ProcStat {
+        global: times(400, 2200),
+        per_cpu: vec![times(150, 850), times(50, 450), times(30, 170)],
+    };
+    let second = sampler.update(second_proc.clone());
+    assert_eq!(second.load_pct, 18.75);
+    assert_eq!(second.threads, vec![20.0, 0.0, 0.0]);
+
+    let third = sampler.update(second_proc);
+    assert_eq!(third.load_pct, 0.0);
+    assert_eq!(third.threads, vec![0.0, 0.0, 0.0]);
 }

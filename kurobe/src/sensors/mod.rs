@@ -1,4 +1,5 @@
 pub mod mock;
+pub mod procfs;
 
 use chrono::{DateTime, Local, Utc};
 
