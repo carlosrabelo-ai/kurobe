@@ -1,8 +1,9 @@
 use kurobe::gfx::diff::Rect;
+use kurobe::gfx::rgb565::Rgb565Frame;
 use kurobe::tx::builder::{blocks_for, blocks_for_unlimited, full_frame_blocks};
 use kurobe::tx::scheduler::{
-    Block, Priority, SlowConfig, TxConfig, TxMode, latency_estimate, rect_bytes, split_to_fit,
-    take, wire_bytes,
+    Block, Priority, SchedulerState, SlowConfig, TxConfig, TxMode, apply_sent_block,
+    latency_estimate, plan_cycle, rect_bytes, split_to_fit, take, wire_bytes,
 };
 
 #[test]
@@ -534,4 +535,366 @@ fn full_frame_blocks_default_is_twelve_critical_blocks() {
         pixels += item.rect.area();
     }
     assert_eq!(pixels, 153_600);
+}
+
+fn frame(width: u16, height: u16, fill: u16) -> Rgb565Frame {
+    Rgb565Frame {
+        width,
+        height,
+        pixels: vec![fill; usize::from(width) * usize::from(height)],
+    }
+}
+
+fn fill_rect_px(frame: &mut Rgb565Frame, rect: Rect, color: u16) {
+    let width = usize::from(frame.width);
+    for y in rect.y..rect.y + rect.h {
+        for x in rect.x..rect.x + rect.w {
+            frame.pixels[y as usize * width + x as usize] = color;
+        }
+    }
+}
+
+#[test]
+fn plan_first_frame_is_critical_full_refresh() {
+    let desired = frame(320, 480, 0);
+    let cfg = TxConfig::default();
+    let mut state = SchedulerState::new(cfg.refresh_band_px);
+    let plan = plan_cycle(None, &desired, &cfg, &mut state, false).unwrap();
+    assert!(plan.critical);
+    assert_eq!(plan.budget, 0);
+    assert_eq!(plan.blocks.len(), 12);
+    assert!(
+        plan.blocks
+            .iter()
+            .all(|item| item.priority == Priority::Critical)
+    );
+    assert_eq!(plan.changed_payload_bytes, 307_200);
+    assert_eq!(plan.pending_bytes, 0);
+    assert_eq!(plan.band_rect, None);
+    assert_eq!(state.critical_count, 1);
+    assert_eq!(state.band.current_y(), 0);
+    assert_eq!(state.band_skipped, 0);
+}
+
+#[test]
+fn plan_unchanged_frame_is_empty_without_band() {
+    let sent = frame(320, 480, 0);
+    let desired = sent.clone();
+    let cfg = TxConfig {
+        refresh_band_px: 0,
+        ..TxConfig::default()
+    };
+    let mut state = SchedulerState::new(0);
+    let plan = plan_cycle(Some(&sent), &desired, &cfg, &mut state, false).unwrap();
+    assert!(!plan.critical);
+    assert!(plan.blocks.is_empty());
+    assert_eq!(plan.changed_payload_bytes, 0);
+    assert_eq!(plan.pending_bytes, 0);
+    assert_eq!(plan.sent_wire_bytes, 0);
+    assert_eq!(plan.band_rect, None);
+    assert_eq!(state.cycle, 1);
+    assert_eq!(state.coalesced, 0);
+    assert_eq!(state.critical_count, 0);
+    assert_eq!(state.band_skipped, 0);
+}
+
+#[test]
+fn plan_unlimited_normal_sends_every_changed_rect() {
+    let sent = frame(320, 480, 0);
+    let mut desired = sent.clone();
+    let region = Rect {
+        x: 10,
+        y: 20,
+        w: 20,
+        h: 20,
+    };
+    fill_rect_px(&mut desired, region, 0xF800);
+    let cfg = TxConfig {
+        refresh_band_px: 0,
+        ..TxConfig::default()
+    };
+    let mut state = SchedulerState::new(0);
+    let plan = plan_cycle(Some(&sent), &desired, &cfg, &mut state, false).unwrap();
+    assert!(!plan.critical);
+    assert_eq!(plan.budget, 0);
+    assert_eq!(plan.changed_payload_bytes, 800);
+    assert_eq!(plan.pending_bytes, 0);
+    assert_eq!(plan.band_rect, None);
+    assert_eq!(
+        plan.blocks,
+        vec![Block {
+            priority: Priority::Data,
+            rect: region
+        }]
+    );
+}
+
+#[test]
+fn plan_budgeted_cycle_reports_chosen_and_pending_wire_bytes() {
+    let sent = frame(320, 480, 0);
+    let mut desired = sent.clone();
+    fill_rect_px(
+        &mut desired,
+        Rect {
+            x: 0,
+            y: 0,
+            w: 320,
+            h: 120,
+        },
+        0xF800,
+    );
+    let cfg = TxConfig {
+        budget_bytes: 1024,
+        refresh_band_px: 0,
+        ..TxConfig::default()
+    };
+    let mut state = SchedulerState::new(0);
+    let plan = plan_cycle(Some(&sent), &desired, &cfg, &mut state, false).unwrap();
+    assert!(!plan.critical);
+    assert_eq!(plan.budget, 1024);
+    assert!(plan.sent_wire_bytes > 0 && plan.sent_wire_bytes <= 1024);
+    assert!(plan.pending_bytes > 0);
+    let chosen_wire: usize = plan.blocks.iter().map(|item| wire_bytes(item.rect)).sum();
+    assert_eq!(chosen_wire, plan.sent_wire_bytes);
+    assert_eq!(state.pending_bytes, plan.pending_bytes);
+}
+
+#[test]
+fn plan_1024_budget_moves_at_least_one_row() {
+    let sent = frame(320, 480, 0);
+    let mut desired = sent.clone();
+    fill_rect_px(
+        &mut desired,
+        Rect {
+            x: 0,
+            y: 10,
+            w: 320,
+            h: 1,
+        },
+        0xFFFF,
+    );
+    let cfg = TxConfig {
+        budget_bytes: 1024,
+        refresh_band_px: 0,
+        ..TxConfig::default()
+    };
+    let mut state = SchedulerState::new(0);
+    let plan = plan_cycle(Some(&sent), &desired, &cfg, &mut state, false).unwrap();
+    assert!(!plan.critical);
+    assert!(plan.sent_wire_bytes > 0 && plan.sent_wire_bytes <= 1024);
+    assert_eq!(plan.pending_bytes, 0);
+    assert!(plan.blocks.iter().any(|item| {
+        item.priority == Priority::Data
+            && item.rect.y == 10
+            && item.rect.w == 320
+            && item.rect.h == 1
+    }));
+}
+
+#[test]
+fn plan_healing_band_uses_spare_budget_and_advances_cursor() {
+    let sent = frame(320, 480, 0);
+    let desired = sent.clone();
+    let cfg = TxConfig::default();
+    let mut state = SchedulerState::new(8);
+    let first = plan_cycle(Some(&sent), &desired, &cfg, &mut state, false).unwrap();
+    assert_eq!(
+        first.band_rect,
+        Some(Rect {
+            x: 0,
+            y: 0,
+            w: 320,
+            h: 8
+        })
+    );
+    assert_eq!(first.blocks.last().unwrap().priority, Priority::Healing);
+    assert_eq!(first.sent_wire_bytes, wire_bytes(first.band_rect.unwrap()));
+    assert_eq!(state.band.current_y(), 8);
+    let second = plan_cycle(Some(&sent), &desired, &cfg, &mut state, false).unwrap();
+    assert_eq!(
+        second.band_rect,
+        Some(Rect {
+            x: 0,
+            y: 8,
+            w: 320,
+            h: 8
+        })
+    );
+    assert_eq!(state.band.current_y(), 16);
+
+    let budget_cfg = TxConfig {
+        budget_bytes: 1024,
+        ..TxConfig::default()
+    };
+    let mut state = SchedulerState::new(8);
+    let plan = plan_cycle(Some(&sent), &desired, &budget_cfg, &mut state, false).unwrap();
+    assert_eq!(plan.band_rect, None);
+    assert_eq!(state.band_skipped, 1);
+    assert_eq!(state.band.current_y(), 0);
+}
+
+#[test]
+fn plan_healing_band_skipped_when_changes_exceed_band_budget() {
+    let sent = frame(320, 480, 0);
+    let mut desired = sent.clone();
+    fill_rect_px(
+        &mut desired,
+        Rect {
+            x: 0,
+            y: 0,
+            w: 160,
+            h: 240,
+        },
+        0xFFFF,
+    );
+    let cfg = TxConfig::default();
+    let mut state = SchedulerState::new(cfg.refresh_band_px);
+    let plan = plan_cycle(Some(&sent), &desired, &cfg, &mut state, false).unwrap();
+    assert_eq!(plan.band_rect, None);
+    assert!(
+        !plan
+            .blocks
+            .iter()
+            .any(|item| item.priority == Priority::Healing)
+    );
+    assert_eq!(state.band_skipped, 1);
+    assert_eq!(state.band.current_y(), 0);
+}
+
+#[test]
+fn plan_slow_mode_sends_band_every_nth_cycle() {
+    let sent = frame(320, 480, 0);
+    let desired = sent.clone();
+    let cfg = TxConfig {
+        mode: TxMode::Slow,
+        slow: SlowConfig {
+            band_every: 5,
+            ..SlowConfig::default()
+        },
+        ..TxConfig::default()
+    };
+    let mut state = SchedulerState::new(cfg.refresh_band_px);
+    for cycle in 1..=10u64 {
+        let plan = plan_cycle(Some(&sent), &desired, &cfg, &mut state, false).unwrap();
+        if cycle % 5 == 0 {
+            let band = plan.band_rect.expect("band included on nth cycle");
+            assert_eq!(band.y, (cycle / 5 - 1) as u32 * 8);
+            assert!(
+                plan.blocks
+                    .iter()
+                    .any(|item| item.priority == Priority::Healing)
+            );
+        } else {
+            assert_eq!(plan.band_rect, None);
+            assert!(
+                !plan
+                    .blocks
+                    .iter()
+                    .any(|item| item.priority == Priority::Healing)
+            );
+        }
+    }
+    assert_eq!(state.band_skipped, 8);
+}
+
+#[test]
+fn plan_critical_frame_bypasses_budget_and_clears_pending() {
+    let sent = frame(320, 480, 0);
+    let mut desired = sent.clone();
+    fill_rect_px(
+        &mut desired,
+        Rect {
+            x: 0,
+            y: 0,
+            w: 320,
+            h: 120,
+        },
+        0xF800,
+    );
+    let cfg = TxConfig {
+        budget_bytes: 1024,
+        ..TxConfig::default()
+    };
+    let mut state = SchedulerState::new(cfg.refresh_band_px);
+    let first = plan_cycle(Some(&sent), &desired, &cfg, &mut state, false).unwrap();
+    assert!(!first.critical);
+    assert!(first.pending_bytes > 0);
+    let skipped_before = state.band_skipped;
+    let critical = plan_cycle(Some(&sent), &desired, &cfg, &mut state, true).unwrap();
+    assert!(critical.critical);
+    assert_eq!(critical.budget, 0);
+    assert_eq!(critical.blocks.len(), 12);
+    assert_eq!(critical.pending_bytes, 0);
+    assert_eq!(critical.band_rect, None);
+    assert_eq!(state.coalesced, 1);
+    assert_eq!(state.critical_count, 1);
+    assert_eq!(state.pending_bytes, 0);
+    assert_eq!(state.band_skipped, skipped_before);
+    assert_eq!(state.band.current_y(), 0);
+}
+
+#[test]
+fn plan_newer_frame_replaces_unsent_work() {
+    let sent_zero = frame(320, 480, 0);
+    let mut desired1 = sent_zero.clone();
+    fill_rect_px(
+        &mut desired1,
+        Rect {
+            x: 0,
+            y: 0,
+            w: 320,
+            h: 120,
+        },
+        0xF800,
+    );
+    let cfg = TxConfig {
+        budget_bytes: 1024,
+        refresh_band_px: 0,
+        ..TxConfig::default()
+    };
+    let mut state = SchedulerState::new(0);
+    let mut sent = sent_zero.clone();
+    let first = plan_cycle(Some(&sent), &desired1, &cfg, &mut state, false).unwrap();
+    assert!(first.pending_bytes > 0);
+    for item in &first.blocks {
+        apply_sent_block(&mut sent, &desired1, item.rect);
+    }
+    let mut desired2 = sent.clone();
+    fill_rect_px(
+        &mut desired2,
+        Rect {
+            x: 0,
+            y: 470,
+            w: 320,
+            h: 1,
+        },
+        0xFFFF,
+    );
+    let second = plan_cycle(Some(&sent), &desired2, &cfg, &mut state, false).unwrap();
+    assert_eq!(state.cycle, 2);
+    assert_eq!(state.coalesced, 1);
+    assert!(!second.critical);
+    assert_eq!(second.changed_payload_bytes, 640);
+    assert_eq!(second.pending_bytes, 0);
+    assert_eq!(second.blocks.len(), 1);
+}
+
+#[test]
+fn apply_sent_block_copies_only_rect_region() {
+    let mut sent = frame(8, 8, 0);
+    let desired = frame(8, 8, 0x1234);
+    let rect = Rect {
+        x: 2,
+        y: 3,
+        w: 2,
+        h: 2,
+    };
+    apply_sent_block(&mut sent, &desired, rect);
+    for y in 0..8 {
+        for x in 0..8 {
+            let inside = (2..4).contains(&x) && (3..5).contains(&y);
+            let expected = if inside { 0x1234 } else { 0 };
+            assert_eq!(sent.pixel(x, y), Some(expected));
+        }
+    }
 }

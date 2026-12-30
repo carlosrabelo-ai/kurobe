@@ -416,6 +416,7 @@ pub fn split_rect(rect: Rect, max_block_px: u32) -> Vec<Rect> {
     blocks
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HealingBand {
     rows: u32,
     y: u32,

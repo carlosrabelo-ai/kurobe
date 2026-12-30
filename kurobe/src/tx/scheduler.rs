@@ -2,8 +2,11 @@ use std::collections::VecDeque;
 
 use crate::gfx::diff::{
     DEFAULT_BAND_BUDGET_BYTES, DEFAULT_BULK_PX, DEFAULT_MAX_BLOCK_PX, DEFAULT_MERGE_GAP_PX,
-    DEFAULT_REFRESH_BAND_PX, DEFAULT_TILE_PX, DiffConfig, Rect,
+    DEFAULT_REFRESH_BAND_PX, DEFAULT_TILE_PX, DiffConfig, HealingBand, Rect, diff_classes,
+    diff_rects,
 };
+use crate::gfx::rgb565::Rgb565Frame;
+use crate::tx::builder::{blocks_for, blocks_for_unlimited, full_frame_blocks};
 
 pub const LINK_BPS: f64 = 165_000.0;
 pub const BYTES_PER_PX: usize = 2;
@@ -192,4 +195,156 @@ pub fn take(blocks: Vec<Block>, budget: usize) -> (Vec<Block>, Vec<Block>) {
         chosen.push(front);
     }
     (chosen, queue.into_iter().collect())
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SchedulerState {
+    pub cycle: u64,
+    pub band: HealingBand,
+    pub pending_bytes: usize,
+    pub coalesced: u64,
+    pub critical_count: u64,
+    pub band_skipped: u64,
+}
+
+impl SchedulerState {
+    pub fn new(refresh_band_px: u32) -> Self {
+        Self {
+            cycle: 0,
+            band: HealingBand::new(refresh_band_px),
+            pending_bytes: 0,
+            coalesced: 0,
+            critical_count: 0,
+            band_skipped: 0,
+        }
+    }
+
+    pub fn sync_band(&mut self, refresh_band_px: u32) {
+        if self.band.rows() != refresh_band_px {
+            self.band = HealingBand::new(refresh_band_px);
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct CyclePlan {
+    pub blocks: Vec<Block>,
+    pub budget: usize,
+    pub critical: bool,
+    pub changed_payload_bytes: usize,
+    pub pending_bytes: usize,
+    pub sent_wire_bytes: usize,
+    pub band_rect: Option<Rect>,
+}
+
+pub fn plan_cycle(
+    sent: Option<&Rgb565Frame>,
+    desired: &Rgb565Frame,
+    cfg: &TxConfig,
+    state: &mut SchedulerState,
+    frame_critical: bool,
+) -> Result<CyclePlan, crate::gfx::diff::DiffError> {
+    state.cycle += 1;
+    if state.pending_bytes > 0 {
+        state.coalesced += 1;
+    }
+    if sent.is_none() || frame_critical {
+        state.critical_count += 1;
+        let blocks = full_frame_blocks(desired.width, desired.height, cfg.max_block_px);
+        let sent_wire_bytes: usize = blocks.iter().map(|block| wire_bytes(block.rect)).sum();
+        let changed_payload_bytes =
+            usize::from(desired.width) * usize::from(desired.height) * BYTES_PER_PX;
+        state.pending_bytes = 0;
+        return Ok(CyclePlan {
+            blocks,
+            budget: 0,
+            critical: true,
+            changed_payload_bytes,
+            pending_bytes: 0,
+            sent_wire_bytes,
+            band_rect: None,
+        });
+    }
+
+    let sent_frame = sent.unwrap_or(desired);
+    let budget = cfg.effective_budget();
+    let diff_cfg = cfg.diff_config();
+    let (blocks, changed_payload_bytes) = if budget > 0 {
+        let (data, bulk) = diff_classes(sent_frame, desired, &diff_cfg)?;
+        let changed_payload_bytes = data
+            .iter()
+            .chain(bulk.iter())
+            .map(|rect| rect_bytes(*rect))
+            .sum();
+        (
+            blocks_for(&data, &bulk, cfg.max_block_px),
+            changed_payload_bytes,
+        )
+    } else {
+        let rects = diff_rects(sent_frame, desired, &diff_cfg)?;
+        let changed_payload_bytes = rects.iter().map(|rect| rect_bytes(*rect)).sum();
+        (
+            blocks_for_unlimited(&rects, cfg.max_block_px),
+            changed_payload_bytes,
+        )
+    };
+    let (chosen, rest) = take(blocks, budget);
+    let mut sent_wire_bytes: usize = chosen.iter().map(|block| wire_bytes(block.rect)).sum();
+    let pending_bytes: usize = rest.iter().map(|block| wire_bytes(block.rect)).sum();
+    let rest_empty = rest.is_empty();
+    let mut blocks = chosen;
+    let mut band_rect = None;
+    if cfg.refresh_band_px > 0 {
+        let slow_skip = cfg.mode == TxMode::Slow
+            && !state
+                .cycle
+                .is_multiple_of(u64::from(cfg.slow.band_every.max(1)));
+        let width = u32::from(desired.width);
+        let height = u32::from(desired.height);
+        let mut included = false;
+        if let Some(band) = state.band.peek_rect(width, height) {
+            let fits = budget == 0 || sent_wire_bytes.saturating_add(wire_bytes(band)) <= budget;
+            if !slow_skip
+                && rest_empty
+                && changed_payload_bytes <= cfg.band_budget_bytes
+                && fits
+                && let Some(rect) = state.band.next_rect(width, height)
+            {
+                blocks.push(Block {
+                    priority: Priority::Healing,
+                    rect,
+                });
+                sent_wire_bytes += wire_bytes(rect);
+                band_rect = Some(rect);
+                included = true;
+            }
+        }
+        if !included {
+            state.band_skipped += 1;
+        }
+    }
+    state.pending_bytes = pending_bytes;
+    Ok(CyclePlan {
+        blocks,
+        budget,
+        critical: false,
+        changed_payload_bytes,
+        pending_bytes,
+        sent_wire_bytes,
+        band_rect,
+    })
+}
+
+pub fn apply_sent_block(sent: &mut Rgb565Frame, desired: &Rgb565Frame, rect: Rect) {
+    assert_eq!(sent.width, desired.width);
+    assert_eq!(sent.height, desired.height);
+    assert!(rect.x + rect.w <= u32::from(sent.width));
+    assert!(rect.y + rect.h <= u32::from(sent.height));
+    let width = usize::from(sent.width);
+    for y in rect.y..rect.y + rect.h {
+        for x in rect.x..rect.x + rect.w {
+            let index = y as usize * width + x as usize;
+            sent.pixels[index] = desired.pixels[index];
+        }
+    }
 }
