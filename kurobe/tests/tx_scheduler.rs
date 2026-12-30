@@ -1,6 +1,6 @@
 use kurobe::gfx::diff::Rect;
 use kurobe::tx::scheduler::{
-    SlowConfig, TxConfig, TxMode, latency_estimate, rect_bytes, wire_bytes,
+    SlowConfig, TxConfig, TxMode, latency_estimate, rect_bytes, split_to_fit, wire_bytes,
 };
 
 #[test]
@@ -73,4 +73,134 @@ fn effective_budget_normal_slow_and_min() {
         .effective_budget(),
         65_536
     );
+}
+
+#[test]
+fn split_to_fit_respects_budget_and_covers_rect() {
+    let rect = Rect {
+        x: 0,
+        y: 0,
+        w: 320,
+        h: 40,
+    };
+    let blocks = split_to_fit(rect, 1024);
+    assert_eq!(blocks.len(), 40);
+    for (index, block) in blocks.iter().enumerate() {
+        assert_eq!(
+            *block,
+            Rect {
+                x: 0,
+                y: index as u32,
+                w: 320,
+                h: 1
+            }
+        );
+        assert!(wire_bytes(*block) <= 1024);
+    }
+    assert_eq!(
+        blocks.iter().map(|block| block.area()).sum::<u32>(),
+        rect.area()
+    );
+
+    let blocks = split_to_fit(rect, 1500);
+    assert_eq!(blocks.len(), 20);
+    for (index, block) in blocks.iter().enumerate() {
+        assert_eq!(
+            *block,
+            Rect {
+                x: 0,
+                y: index as u32 * 2,
+                w: 320,
+                h: 2
+            }
+        );
+        assert!(wire_bytes(*block) <= 1500);
+    }
+
+    let small = Rect {
+        x: 0,
+        y: 0,
+        w: 100,
+        h: 50,
+    };
+    let blocks = split_to_fit(small, 1024);
+    assert_eq!(blocks.len(), 10);
+    for (index, block) in blocks.iter().enumerate() {
+        assert_eq!(
+            *block,
+            Rect {
+                x: 0,
+                y: index as u32 * 5,
+                w: 100,
+                h: 5
+            }
+        );
+        assert!(wire_bytes(*block) <= 1024);
+    }
+    assert_eq!(
+        blocks.iter().map(|block| block.area()).sum::<u32>(),
+        small.area()
+    );
+
+    let wide = Rect {
+        x: 0,
+        y: 0,
+        w: 600,
+        h: 2,
+    };
+    let blocks = split_to_fit(wide, 1024);
+    assert_eq!(
+        blocks,
+        vec![
+            Rect {
+                x: 0,
+                y: 0,
+                w: 509,
+                h: 1
+            },
+            Rect {
+                x: 509,
+                y: 0,
+                w: 91,
+                h: 1
+            },
+            Rect {
+                x: 0,
+                y: 1,
+                w: 509,
+                h: 1
+            },
+            Rect {
+                x: 509,
+                y: 1,
+                w: 91,
+                h: 1
+            }
+        ]
+    );
+    assert!(blocks.iter().all(|block| wire_bytes(*block) <= 1024));
+    assert_eq!(
+        blocks.iter().map(|block| block.area()).sum::<u32>(),
+        wide.area()
+    );
+
+    assert!(
+        split_to_fit(
+            Rect {
+                x: 0,
+                y: 0,
+                w: 0,
+                h: 6
+            },
+            1024
+        )
+        .is_empty()
+    );
+    let rect = Rect {
+        x: 5,
+        y: 5,
+        w: 10,
+        h: 20,
+    };
+    assert_eq!(split_to_fit(rect, 0), vec![rect]);
 }

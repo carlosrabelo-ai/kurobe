@@ -112,3 +112,51 @@ pub fn wire_bytes(rect: Rect) -> usize {
 pub fn latency_estimate(pending_bytes: usize) -> f64 {
     pending_bytes as f64 / LINK_BPS
 }
+
+pub fn split_to_fit(rect: Rect, budget: usize) -> Vec<Rect> {
+    if budget == 0 {
+        return vec![rect];
+    }
+    let budget = budget.max(MIN_BUDGET);
+    if rect.w == 0 || rect.h == 0 {
+        return Vec::new();
+    }
+    if wire_bytes(rect) <= budget {
+        return vec![rect];
+    }
+    let max_px = ((budget - HEADER_BYTES) / BYTES_PER_PX).max(1);
+    let mut blocks = Vec::new();
+    if max_px >= rect.w as usize {
+        let max_px = max_px.min(u32::MAX as usize) as u32;
+        let rows = (max_px / rect.w).max(1);
+        let y_end = rect.y + rect.h;
+        let mut y0 = rect.y;
+        while y0 < y_end {
+            let height = rows.min(y_end - y0);
+            blocks.push(Rect {
+                x: rect.x,
+                y: y0,
+                w: rect.w,
+                h: height,
+            });
+            y0 += rows;
+        }
+    } else {
+        let piece_width = max_px.min(u32::MAX as usize) as u32;
+        let x_end = rect.x + rect.w;
+        for y in rect.y..rect.y + rect.h {
+            let mut x0 = rect.x;
+            while x0 < x_end {
+                let width = piece_width.min(x_end - x0);
+                blocks.push(Rect {
+                    x: x0,
+                    y,
+                    w: width,
+                    h: 1,
+                });
+                x0 += piece_width;
+            }
+        }
+    }
+    blocks
+}
