@@ -31,6 +31,9 @@ tempfile = "3"
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus = { version = "4", features = ["blocking"] }
 
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "0.38", features = ["fs", "process"] }
+
 [features]
 default = []
 gpu-nvml = ["dep:nvml-wrapper"]

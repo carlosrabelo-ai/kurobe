@@ -3,6 +3,7 @@ pub mod channels;
 pub mod control;
 pub mod logind;
 pub mod schedule;
+pub mod state;
 pub mod watch;
 
 use std::time::{Duration, Instant};
