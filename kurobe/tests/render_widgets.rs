@@ -1,9 +1,10 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use kurobe::config::model::ThemeOverrides;
+use kurobe::config::model::{AlertTint, ThemeOverrides, TintStyle};
 use kurobe::config::pages::TextSpec;
 use kurobe::gfx::canvas::{Canvas, Rgba};
+use kurobe::render::alert::{AlertOutput, AlertTinter, apply_tint, severity};
 use kurobe::render::format::{
     ResolvedText, format_metric, format_template, resolve_text, resolve_text_color,
 };
@@ -13,7 +14,7 @@ use kurobe::render::palette::{
 };
 use kurobe::render::text::{TextAlign, draw_text, glyph_rows, text_height, text_width};
 use kurobe::render::theme::{BUILTIN_THEMES, Theme, builtin_theme_yaml, load_theme};
-use kurobe::sensors::MetricValue;
+use kurobe::sensors::{CpuMetrics, GpuMetrics, MemoryMetrics, MetricValue, Snapshot};
 
 #[test]
 fn semantic_scale_boundaries_and_gradient() {
@@ -544,4 +545,151 @@ fn theme_asset_resolution_and_logo_override() {
     assert!(warnings.is_empty());
     assert_eq!(theme.background, Some(PathBuf::from("/abs/bg.png")));
     assert_eq!(theme.logos, Some(vec![config_dir.join("rel.png")]));
+}
+
+#[test]
+fn alert_severity_and_smoothing() {
+    let cfg = AlertTint {
+        enabled: true,
+        temp: [70.0, 90.0],
+        load: [80.0, 100.0],
+        strength: 0.8,
+        steps: 5,
+        style: TintStyle::Background,
+    };
+    assert_eq!(severity(&Snapshot::default(), &cfg), 0.0);
+
+    let partial = Snapshot {
+        cpu: CpuMetrics {
+            temp_c: Some(75.0),
+            ..CpuMetrics::default()
+        },
+        ..Snapshot::default()
+    };
+    assert!((severity(&partial, &cfg) - 0.25).abs() < 1e-12);
+
+    let max_snapshot = Snapshot {
+        cpu: CpuMetrics {
+            temp_c: Some(75.0),
+            load_pct: 90.0,
+            ..CpuMetrics::default()
+        },
+        memory: MemoryMetrics {
+            pct: 95.0,
+            ..MemoryMetrics::default()
+        },
+        ..Snapshot::default()
+    };
+    assert!((severity(&max_snapshot, &cfg) - 0.75).abs() < 1e-12);
+
+    let high = Snapshot {
+        memory: MemoryMetrics {
+            pct: 200.0,
+            ..MemoryMetrics::default()
+        },
+        ..Snapshot::default()
+    };
+    assert_eq!(severity(&high, &cfg), 1.0);
+
+    let with_gpu = Snapshot {
+        cpu: CpuMetrics {
+            temp_c: Some(75.0),
+            ..CpuMetrics::default()
+        },
+        gpu: Some(GpuMetrics {
+            temp_c: Some(100.0),
+            load_pct: Some(100.0),
+            ..GpuMetrics::default()
+        }),
+        ..Snapshot::default()
+    };
+    assert_eq!(severity(&with_gpu, &cfg), 1.0);
+
+    let mut tinter = AlertTinter::new();
+    let disabled = AlertTint {
+        enabled: false,
+        ..cfg.clone()
+    };
+    let out = tinter.update(&high, &disabled, 0.5);
+    assert_eq!(
+        out,
+        AlertOutput {
+            level: 0.0,
+            quantized: 0.0,
+            alpha: 0.0,
+            style: TintStyle::Background,
+        }
+    );
+
+    let target = Snapshot {
+        memory: MemoryMetrics {
+            pct: 96.0,
+            ..MemoryMetrics::default()
+        },
+        ..Snapshot::default()
+    };
+    let mut tinter = AlertTinter::new();
+    let out = tinter.update(&target, &cfg, 0.5);
+    assert!((out.level - 0.8).abs() < 1e-12);
+    assert!((out.quantized - 0.8).abs() < 1e-12);
+    assert!((out.alpha - 0.64).abs() < 1e-12);
+
+    let out = tinter.update(&Snapshot::default(), &cfg, 0.5);
+    assert!((out.level - 0.72).abs() < 1e-12);
+    assert!((out.quantized - 0.8).abs() < 1e-12);
+    assert!((out.alpha - 0.64).abs() < 1e-12);
+    let out = tinter.update(&Snapshot::default(), &cfg, 0.0);
+    assert!((out.level - 0.72).abs() < 1e-12);
+    tinter.reset();
+    let out = tinter.update(&Snapshot::default(), &cfg, 0.5);
+    assert_eq!(out.level, 0.0);
+}
+
+#[test]
+fn apply_tint_background_border_both_and_noop() {
+    let theme = Theme::default();
+    let base = Rgba::rgb(10, 20, 30);
+    let noop = AlertOutput {
+        level: 0.0,
+        quantized: 0.0,
+        alpha: 0.0,
+        style: TintStyle::Background,
+    };
+    let mut canvas = Canvas::new(16, 16, base).unwrap();
+    apply_tint(&mut canvas, &noop, &theme);
+    assert!(canvas.pixels().iter().all(|&pixel| pixel == base));
+
+    let output = AlertOutput {
+        level: 0.5,
+        quantized: 0.5,
+        alpha: 0.5,
+        style: TintStyle::Background,
+    };
+    let mut canvas = Canvas::new(16, 16, base).unwrap();
+    apply_tint(&mut canvas, &output, &theme);
+    let tint_alpha = (0.5f64 * 255.0).round() as u8;
+    let mut expected = Canvas::new(16, 16, base).unwrap();
+    expected.blend_pixel(8, 8, Rgba::rgba(255, 0, 0, tint_alpha));
+    assert_eq!(canvas.get(8, 8), expected.get(8, 8));
+    assert_ne!(canvas.get(0, 0), Some(base));
+
+    let border = AlertOutput {
+        style: TintStyle::Border,
+        ..output.clone()
+    };
+    let mut canvas = Canvas::new(16, 16, base).unwrap();
+    apply_tint(&mut canvas, &border, &theme);
+    assert_eq!(canvas.get(8, 8), Some(base));
+    assert_ne!(canvas.get(0, 0), Some(base));
+    assert_ne!(canvas.get(15, 15), Some(base));
+
+    let both = AlertOutput {
+        style: TintStyle::Both,
+        ..output
+    };
+    let mut canvas = Canvas::new(16, 16, base).unwrap();
+    apply_tint(&mut canvas, &both, &theme);
+    assert_ne!(canvas.get(8, 8), Some(base));
+    assert_ne!(canvas.get(0, 0), Some(base));
+    assert_ne!(canvas.get(15, 15), Some(base));
 }
