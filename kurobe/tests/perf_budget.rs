@@ -5,6 +5,7 @@ use kurobe::gfx::canvas::{Canvas, Rgba};
 use kurobe::gfx::diff::{DiffConfig, diff_rects};
 use kurobe::gfx::rgb565::Rgb565Frame;
 use kurobe::gfx::rotate::Rotation;
+use kurobe::tx::scheduler::{SchedulerState, TxConfig, plan_cycle};
 
 #[test]
 #[ignore]
@@ -59,5 +60,45 @@ fn bench_dirty_diff() {
     let elapsed = start.elapsed();
     let average_nanoseconds = elapsed.as_nanos() as f64 / f64::from(iterations);
     println!("bench_dirty_diff: {average_nanoseconds:.1} ns per diff");
+    assert!(average_nanoseconds.is_finite() && average_nanoseconds > 0.0);
+}
+
+#[test]
+#[ignore]
+fn bench_scheduler_cycle() {
+    let width = 320u16;
+    let height = 480u16;
+    let pixel_count = usize::from(width) * usize::from(height);
+    let prev = Rgb565Frame {
+        width,
+        height,
+        pixels: vec![0; pixel_count],
+    };
+    let desired = Rgb565Frame {
+        width,
+        height,
+        pixels: vec![0xF800; pixel_count],
+    };
+    let cfg = TxConfig {
+        budget_bytes: 1024,
+        ..TxConfig::default()
+    };
+    let mut state = SchedulerState::new(cfg.refresh_band_px);
+    let iterations = 1_000u32;
+    let start = Instant::now();
+    for _ in 0..iterations {
+        let plan = plan_cycle(
+            Some(black_box(&prev)),
+            black_box(&desired),
+            black_box(&cfg),
+            &mut state,
+            false,
+        )
+        .unwrap();
+        black_box(plan);
+    }
+    let elapsed = start.elapsed();
+    let average_nanoseconds = elapsed.as_nanos() as f64 / f64::from(iterations);
+    println!("bench_scheduler_cycle: {average_nanoseconds:.1} ns per cycle");
     assert!(average_nanoseconds.is_finite() && average_nanoseconds > 0.0);
 }
