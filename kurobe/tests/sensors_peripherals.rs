@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 
+use kurobe::sensors::disks::{RawDisk, build_disk_metrics, parent_block_device, parse_block_temp};
 use kurobe::sensors::hwmon::{
     HwmonDevice, HwmonTemp, cpu_clock_from_sysfs, cpu_temp_and_power, discover_hwmon,
     parse_freq_input, parse_power_input, parse_temp_input, resolve_cpu_clock,
@@ -188,4 +189,111 @@ fn cpu_clock_from_sysfs_max_and_cpuinfo_fallback() {
     let from_cpuinfo = resolve_cpu_clock(missing.path(), "cpu MHz : 3650.5\n").unwrap();
     assert!((from_cpuinfo - 3.6505).abs() < 1e-12);
     assert_eq!(resolve_cpu_clock(missing.path(), "processor : 0\n"), None);
+}
+
+#[test]
+fn parent_block_device_partition_mapping() {
+    assert_eq!(parent_block_device("nvme0n1p1"), "nvme0n1");
+    assert_eq!(parent_block_device("mmcblk0p1"), "mmcblk0");
+    assert_eq!(parent_block_device("sda1"), "sda");
+    assert_eq!(parent_block_device("vda2"), "vda");
+    assert_eq!(parent_block_device("hda1"), "hda");
+    assert_eq!(parent_block_device("xvda1"), "xvda");
+    assert_eq!(parent_block_device("sda"), "sda");
+    assert_eq!(parent_block_device("nvme0n1"), "nvme0n1");
+    assert_eq!(parent_block_device("mmcblk0"), "mmcblk0");
+}
+
+#[cfg(target_os = "linux")]
+fn write_block_temp(dir: &std::path::Path, value: &str) {
+    use std::fs;
+    fs::create_dir_all(dir).unwrap();
+    fs::write(dir.join("temp1_input"), value).unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn parse_block_temp_lookup_order() {
+    use std::fs;
+    use std::os::unix::fs::symlink;
+
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path();
+
+    write_block_temp(&root.join("class/block/sda/device/hwmon/hwmon0"), "bad\n");
+    write_block_temp(&root.join("class/block/sda/device/hwmon/hwmon1"), "41000\n");
+    write_block_temp(&root.join("class/block/sda/hwmon/hwmon0"), "90000\n");
+
+    write_block_temp(&root.join("class/block/sdb/hwmon/hwmon0"), "bad\n");
+    write_block_temp(&root.join("class/block/sdb/hwmon/hwmon1"), "45000\n");
+
+    let nvme_target = root.join("devices/virtual/block/nvme0n1");
+    fs::create_dir_all(&nvme_target).unwrap();
+    let hwmon0 = root.join("class/hwmon/hwmon0");
+    fs::create_dir_all(&hwmon0).unwrap();
+    fs::write(hwmon0.join("name"), "nvme\n").unwrap();
+    fs::write(hwmon0.join("temp1_input"), "55000\n").unwrap();
+    symlink(&nvme_target, hwmon0.join("device")).unwrap();
+
+    let sdc_target = root.join("devices/virtual/block/sdc");
+    fs::create_dir_all(&sdc_target).unwrap();
+    let hwmon1 = root.join("class/hwmon/hwmon1");
+    fs::create_dir_all(&hwmon1).unwrap();
+    fs::write(hwmon1.join("name"), "drivetemp\n").unwrap();
+    fs::write(hwmon1.join("temp1_input"), "42000\n").unwrap();
+    symlink(&sdc_target, hwmon1.join("device")).unwrap();
+
+    assert_eq!(parse_block_temp(root, "sda"), Some(41.0));
+    assert_eq!(parse_block_temp(root, "sdb"), Some(45.0));
+    assert_eq!(parse_block_temp(root, "nvme0n1"), Some(55.0));
+    assert_eq!(parse_block_temp(root, "sdc"), Some(42.0));
+    assert_eq!(parse_block_temp(root, "sdd"), None);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn build_disk_metrics_sorted_capped_and_pct() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path();
+    write_block_temp(&root.join("class/block/sda/device/hwmon/hwmon0"), "42000\n");
+
+    let mut entries = Vec::new();
+    for index in 0..15 {
+        entries.push(RawDisk {
+            name: format!("a{index:02}"),
+            total_bytes: if index == 14 { 0 } else { 100 },
+            available_bytes: if index == 14 { 0 } else { 40 },
+        });
+    }
+    entries.push(RawDisk {
+        name: "sda1".to_string(),
+        total_bytes: 1000,
+        available_bytes: 250,
+    });
+    for index in 0..4 {
+        entries.push(RawDisk {
+            name: format!("z{index:02}"),
+            total_bytes: 100,
+            available_bytes: 40,
+        });
+    }
+    assert_eq!(entries.len(), 20);
+    entries.reverse();
+
+    let metrics = build_disk_metrics(&entries, root);
+    assert_eq!(metrics.len(), 16);
+    assert_eq!(metrics[0].name, "a00");
+    assert_eq!(metrics[0].total_bytes, 100);
+    assert_eq!(metrics[0].used_bytes, 60);
+    assert_eq!(metrics[0].used_pct, 60.0);
+    assert_eq!(metrics[0].temp_c, None);
+    assert_eq!(metrics[14].name, "a14");
+    assert_eq!(metrics[14].total_bytes, 0);
+    assert_eq!(metrics[14].used_bytes, 0);
+    assert_eq!(metrics[14].used_pct, 0.0);
+    assert_eq!(metrics[15].name, "sda1");
+    assert_eq!(metrics[15].used_bytes, 750);
+    assert_eq!(metrics[15].used_pct, 75.0);
+    assert_eq!(metrics[15].temp_c, Some(42.0));
+    assert!(metrics.iter().all(|metric| metric.name != "z00"));
 }
