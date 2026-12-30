@@ -1,8 +1,8 @@
 use kurobe::protocol::{
     CLEAR, DISPLAY_BITMAP, Header, PANEL_H, PANEL_ORIENTATION, PANEL_W, ProtocolError, RESET,
     SCREEN_OFF, SCREEN_ON, SET_BRIGHTNESS, brightness_raw, command_packet, decode_header,
-    encode_header, encode_orientation, encode_set_brightness_percent, encode_set_brightness_raw,
-    hello_packet,
+    encode_bitmap_header, encode_header, encode_orientation, encode_set_brightness_percent,
+    encode_set_brightness_raw, hello_packet, validate_bitmap_region,
 };
 
 #[test]
@@ -153,5 +153,127 @@ fn orientation_packet_known_bytes() {
     assert_eq!(
         error.to_string(),
         "dimension out of range: height 0 (expected 1-65535)"
+    );
+}
+
+#[test]
+fn bitmap_region_and_header_validation() {
+    assert_eq!(validate_bitmap_region(0, 0, 320, 480).unwrap(), (319, 479));
+    assert_eq!(validate_bitmap_region(10, 20, 5, 7).unwrap(), (14, 26));
+    assert_eq!(validate_bitmap_region(319, 479, 1, 1).unwrap(), (319, 479));
+
+    let error = validate_bitmap_region(0, 0, 0, 0).unwrap_err();
+    assert_eq!(
+        error,
+        ProtocolError::EmptyRegion {
+            x0: 0,
+            y0: 0,
+            x1: 0,
+            y1: 0
+        }
+    );
+    assert_eq!(
+        error.to_string(),
+        "bitmap region is empty: x0=0 y0=0 x1=0 y1=0"
+    );
+
+    let error = validate_bitmap_region(0, 0, 0, 10).unwrap_err();
+    assert_eq!(
+        error,
+        ProtocolError::EmptyRegion {
+            x0: 0,
+            y0: 0,
+            x1: 0,
+            y1: 9
+        }
+    );
+    assert_eq!(
+        error.to_string(),
+        "bitmap region is empty: x0=0 y0=0 x1=0 y1=9"
+    );
+
+    let error = validate_bitmap_region(0, 0, 10, 0).unwrap_err();
+    assert_eq!(
+        error,
+        ProtocolError::EmptyRegion {
+            x0: 0,
+            y0: 0,
+            x1: 9,
+            y1: 0
+        }
+    );
+    assert_eq!(
+        error.to_string(),
+        "bitmap region is empty: x0=0 y0=0 x1=9 y1=0"
+    );
+
+    let error = validate_bitmap_region(0, 0, 321, 10).unwrap_err();
+    assert_eq!(
+        error,
+        ProtocolError::RegionOutOfPanel {
+            x: 0,
+            y: 0,
+            w: 321,
+            h: 10
+        }
+    );
+    assert_eq!(error.to_string(), "bitmap region out of panel: 0,0 321x10");
+
+    let error = validate_bitmap_region(10, 470, 20, 20).unwrap_err();
+    assert_eq!(
+        error,
+        ProtocolError::RegionOutOfPanel {
+            x: 10,
+            y: 470,
+            w: 20,
+            h: 20
+        }
+    );
+    assert_eq!(
+        error.to_string(),
+        "bitmap region out of panel: 10,470 20x20"
+    );
+
+    let header = encode_bitmap_header(1, 2, 3, 4).unwrap();
+    assert_eq!(header, [0, 64, 32, 12, 4, 197]);
+    assert_eq!(
+        decode_header(header),
+        Header {
+            cmd: DISPLAY_BITMAP,
+            x: 1,
+            y: 2,
+            ex: 3,
+            ey: 4
+        }
+    );
+
+    let error = encode_bitmap_header(5, 5, 4, 9).unwrap_err();
+    assert_eq!(
+        error,
+        ProtocolError::EmptyRegion {
+            x0: 5,
+            y0: 5,
+            x1: 4,
+            y1: 9
+        }
+    );
+    assert_eq!(
+        error.to_string(),
+        "bitmap region is empty: x0=5 y0=5 x1=4 y1=9"
+    );
+
+    let error = encode_bitmap_header(5, 6, 9, 5).unwrap_err();
+    assert_eq!(
+        error,
+        ProtocolError::EmptyRegion {
+            x0: 5,
+            y0: 6,
+            x1: 9,
+            y1: 5
+        }
+    );
+    assert_eq!(
+        error.to_string(),
+        "bitmap region is empty: x0=5 y0=6 x1=9 y1=5"
     );
 }

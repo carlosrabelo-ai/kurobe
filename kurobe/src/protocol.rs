@@ -176,3 +176,38 @@ pub fn encode_orientation(
     packet[9..11].copy_from_slice(&height.to_be_bytes());
     Ok(packet)
 }
+
+pub fn validate_bitmap_region(x: u16, y: u16, w: u16, h: u16) -> Result<(u16, u16), ProtocolError> {
+    if w == 0 || h == 0 {
+        return Err(ProtocolError::EmptyRegion {
+            x0: x,
+            y0: y,
+            x1: x.saturating_add(w).saturating_sub(1),
+            y1: y.saturating_add(h).saturating_sub(1),
+        });
+    }
+    if u32::from(x) + u32::from(w) > u32::from(PANEL_W)
+        || u32::from(y) + u32::from(h) > u32::from(PANEL_H)
+    {
+        return Err(ProtocolError::RegionOutOfPanel { x, y, w, h });
+    }
+    Ok((x + w - 1, y + h - 1))
+}
+
+pub fn encode_bitmap_header(x: u16, y: u16, ex: u16, ey: u16) -> Result<[u8; 6], ProtocolError> {
+    if x > ex || y > ey {
+        return Err(ProtocolError::EmptyRegion {
+            x0: x,
+            y0: y,
+            x1: ex,
+            y1: ey,
+        });
+    }
+    encode_header(Header {
+        cmd: DISPLAY_BITMAP,
+        x,
+        y,
+        ex,
+        ey,
+    })
+}
