@@ -2,6 +2,7 @@ use std::hint::black_box;
 use std::time::Instant;
 
 use kurobe::gfx::canvas::{Canvas, Rgba};
+use kurobe::gfx::diff::{DiffConfig, diff_rects};
 use kurobe::gfx::rgb565::Rgb565Frame;
 use kurobe::gfx::rotate::Rotation;
 
@@ -22,5 +23,41 @@ fn bench_rgb565_conversion() {
     let elapsed = start.elapsed();
     let average_nanoseconds = elapsed.as_nanos() as f64 / f64::from(iterations);
     println!("bench_rgb565_conversion: {average_nanoseconds:.1} ns per 480x320 conversion");
+    assert!(average_nanoseconds.is_finite() && average_nanoseconds > 0.0);
+}
+
+fn scattered_dirty_pair() -> (Rgb565Frame, Rgb565Frame) {
+    let width = 320u16;
+    let height = 480u16;
+    let prev = Rgb565Frame {
+        width,
+        height,
+        pixels: vec![0; usize::from(width) * usize::from(height)],
+    };
+    let mut cur = prev.clone();
+    for ty in 0..6u32 {
+        for tx in 0..6u32 {
+            let x = 10 + tx * 50;
+            let y = 10 + ty * 70;
+            cur.pixels[(y * 320 + x) as usize] = 0xF800;
+        }
+    }
+    (prev, cur)
+}
+
+#[test]
+#[ignore]
+fn bench_dirty_diff() {
+    let (prev, cur) = scattered_dirty_pair();
+    let config = DiffConfig::default();
+    let iterations = 100u32;
+    let start = Instant::now();
+    for _ in 0..iterations {
+        let rects = diff_rects(black_box(&prev), black_box(&cur), black_box(&config)).unwrap();
+        black_box(rects);
+    }
+    let elapsed = start.elapsed();
+    let average_nanoseconds = elapsed.as_nanos() as f64 / f64::from(iterations);
+    println!("bench_dirty_diff: {average_nanoseconds:.1} ns per diff");
     assert!(average_nanoseconds.is_finite() && average_nanoseconds > 0.0);
 }
