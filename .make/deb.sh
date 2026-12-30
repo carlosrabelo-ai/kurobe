@@ -14,6 +14,10 @@ STAGE="$DIST_DIR/deb-root"
 
 VERSION="${VERSION:-$(git -C "$REPO_ROOT" describe --tags --always --dirty 2>/dev/null || echo 0.0.0)}"
 VERSION="${VERSION#v}"
+case "$VERSION" in
+    [0-9]*) ;;
+    *) VERSION="0+$VERSION" ;;
+esac
 ARCH="$(dpkg --print-architecture 2>/dev/null || echo amd64)"
 MAINTAINER="${MAINTAINER:-$(git -C "$REPO_ROOT" config user.email 2>/dev/null || echo unknown@localhost)}"
 MAINTAINER_NAME="${MAINTAINER_NAME:-$(git -C "$REPO_ROOT" config user.name 2>/dev/null || echo Unknown)}"

@@ -2,7 +2,7 @@ MAKEFLAGS += --no-print-directory
 
 .DEFAULT_GOAL := help
 
-.PHONY: build build-linux build-windows check deb fmt help install install-system lint quality run setup test uninstall uninstall-system
+.PHONY: build build-linux build-windows check clean deb fmt help install install-system lint quality run setup test uninstall uninstall-system
 
 help: ## Show available targets
 	@echo "kurobe - Available targets"
@@ -55,3 +55,6 @@ install-system: ## Install to /usr/local/bin (requires prior make build-linux)
 
 uninstall-system: ## Remove from /usr/local/bin
 	@../.make/uninstall-system.sh
+
+clean: ## Remove target/ and dist/
+	@../.make/clean.sh
