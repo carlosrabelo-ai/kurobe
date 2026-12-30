@@ -1,4 +1,5 @@
 use kurobe::gfx::canvas::{Canvas, GfxError, Rgba};
+use kurobe::gfx::rotate::Rotation;
 
 #[test]
 fn canvas_new_rejects_zero_and_oversized() {
@@ -76,4 +77,91 @@ fn fill_rect_clips_to_canvas() {
             assert_eq!(canvas.get(x, y), Some(expected));
         }
     }
+}
+
+#[test]
+fn rotation_dimensions_are_clockwise() {
+    let canvas = Canvas::new(3, 2, Rgba::rgb(0, 0, 0)).unwrap();
+    assert_eq!(Rotation::Deg0.size(3, 2), (3, 2));
+    assert_eq!(Rotation::Deg90.size(3, 2), (2, 3));
+    assert_eq!(Rotation::Deg180.size(3, 2), (3, 2));
+    assert_eq!(Rotation::Deg270.size(3, 2), (2, 3));
+    for (rotation, expected) in [
+        (Rotation::Deg0, (3, 2)),
+        (Rotation::Deg90, (2, 3)),
+        (Rotation::Deg180, (3, 2)),
+        (Rotation::Deg270, (2, 3)),
+    ] {
+        let rotated = rotation.apply(&canvas);
+        assert_eq!((rotated.width(), rotated.height()), expected);
+    }
+}
+
+#[test]
+fn rotation_pixel_mapping_matches_clockwise() {
+    let mut canvas = Canvas::new(3, 2, Rgba::TRANSPARENT).unwrap();
+    let pixel = |x: u32, y: u32| {
+        Rgba::rgba(
+            (10 + x * 20) as u8,
+            (30 + y * 40) as u8,
+            (x + y) as u8,
+            (50 + x * 3 + y * 5) as u8,
+        )
+    };
+    for y in 0..2 {
+        for x in 0..3 {
+            canvas.put_pixel(x, y, pixel(x, y));
+        }
+    }
+
+    let rot0 = Rotation::Deg0.apply(&canvas);
+    for y in 0..2 {
+        for x in 0..3 {
+            assert_eq!(rot0.get(x, y), Some(pixel(x, y)));
+        }
+    }
+
+    let rot90 = Rotation::Deg90.apply(&canvas);
+    assert_eq!((rot90.width(), rot90.height()), (2, 3));
+    for x in 0..2 {
+        for y in 0..3 {
+            assert_eq!(rot90.get(x, y), Some(pixel(y, 1 - x)));
+        }
+    }
+
+    let rot180 = Rotation::Deg180.apply(&canvas);
+    for y in 0..2 {
+        for x in 0..3 {
+            assert_eq!(rot180.get(x, y), Some(pixel(2 - x, 1 - y)));
+        }
+    }
+
+    let rot270 = Rotation::Deg270.apply(&canvas);
+    assert_eq!((rot270.width(), rot270.height()), (2, 3));
+    for x in 0..2 {
+        for y in 0..3 {
+            assert_eq!(rot270.get(x, y), Some(pixel(2 - y, x)));
+        }
+    }
+
+    assert_eq!(Rotation::Deg90.apply(&rot90), rot180);
+    let mut four = canvas.clone();
+    for _ in 0..4 {
+        four = Rotation::Deg90.apply(&four);
+    }
+    assert_eq!(four, canvas);
+}
+
+#[test]
+fn rotation_rejects_invalid_degrees() {
+    let error = Rotation::from_degrees(45).unwrap_err();
+    assert_eq!(error, GfxError::InvalidRotation(45));
+    assert_eq!(
+        error.to_string(),
+        "invalid rotation: 45 (expected 0, 90, 180, or 270)"
+    );
+    assert_eq!(Rotation::from_degrees(0).unwrap().degrees(), 0);
+    assert_eq!(Rotation::from_degrees(90).unwrap().degrees(), 90);
+    assert_eq!(Rotation::from_degrees(180).unwrap().degrees(), 180);
+    assert_eq!(Rotation::from_degrees(270).unwrap().degrees(), 270);
 }
