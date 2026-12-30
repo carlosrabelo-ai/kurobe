@@ -2,7 +2,7 @@ MAKEFLAGS += --no-print-directory
 
 .DEFAULT_GOAL := help
 
-.PHONY: build build-linux help setup
+.PHONY: build build-linux build-windows help setup
 
 help: ## Show available targets
 	@$(MAKE) -C kurobe help
@@ -15,3 +15,6 @@ build: ## Debug build into target/debug/
 
 build-linux: ## Release build for Linux into target/release/
 	@$(MAKE) -C kurobe build-linux
+
+build-windows: ## Release build for Windows into target/release/ (requires cross toolchain)
+	@$(MAKE) -C kurobe build-windows
