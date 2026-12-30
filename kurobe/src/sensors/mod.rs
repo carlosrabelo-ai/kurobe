@@ -1,3 +1,4 @@
+pub mod hwmon;
 pub mod mock;
 pub mod procfs;
 
