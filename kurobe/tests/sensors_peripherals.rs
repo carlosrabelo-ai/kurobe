@@ -5,6 +5,9 @@ use kurobe::sensors::hwmon::{
     HwmonDevice, HwmonTemp, cpu_clock_from_sysfs, cpu_temp_and_power, discover_hwmon,
     parse_freq_input, parse_power_input, parse_temp_input, resolve_cpu_clock,
 };
+use kurobe::sensors::network::{
+    NetIfaceRaw, choose_interface, is_virtual_interface, list_interfaces, read_interface,
+};
 
 fn temp(label: Option<&str>, c: f64) -> HwmonTemp {
     HwmonTemp {
@@ -296,4 +299,126 @@ fn build_disk_metrics_sorted_capped_and_pct() {
     assert_eq!(metrics[15].used_pct, 75.0);
     assert_eq!(metrics[15].temp_c, Some(42.0));
     assert!(metrics.iter().all(|metric| metric.name != "z00"));
+}
+
+fn net_iface(
+    name: &str,
+    operstate: &str,
+    has_ipv4: bool,
+    speed_mbps: Option<u32>,
+    rx_bytes: u64,
+    tx_bytes: u64,
+) -> NetIfaceRaw {
+    NetIfaceRaw {
+        name: name.to_string(),
+        operstate: operstate.to_string(),
+        has_ipv4,
+        speed_mbps,
+        rx_bytes,
+        tx_bytes,
+        ip: if has_ipv4 {
+            Some("192.0.2.1".to_string())
+        } else {
+            None
+        },
+    }
+}
+
+#[test]
+fn virtual_interfaces_detected() {
+    for name in [
+        "lo", "docker0", "veth123", "virbr0", "br-abcd", "tun0", "tap0", "wg0",
+    ] {
+        assert!(is_virtual_interface(name), "expected virtual: {name}");
+    }
+    for name in ["eth0", "enp3s0", "wlan0"] {
+        assert!(!is_virtual_interface(name), "expected physical: {name}");
+    }
+}
+
+#[test]
+fn choose_interface_auto_ranking() {
+    let candidates = vec![
+        net_iface("lo", "unknown", true, Some(100_000), 9000, 9000),
+        net_iface("wlan0", "up", true, Some(300), 50, 50),
+        net_iface("eth0", "up", true, Some(1000), 100, 100),
+        net_iface("wg0", "up", true, Some(10_000), 9999, 9999),
+        net_iface("eth1", "up", true, Some(1000), 900, 200),
+        net_iface("eth2", "down", true, Some(10_000), 9999, 9999),
+    ];
+    assert_eq!(choose_interface(&candidates, "auto"), Some(4));
+    assert_eq!(choose_interface(&candidates, "lo"), Some(0));
+    assert_eq!(choose_interface(&candidates, "eth2"), Some(5));
+    assert_eq!(choose_interface(&candidates, "missing"), None);
+
+    let no_ipv4 = vec![
+        net_iface("eth0", "up", false, Some(1000), 100, 100),
+        net_iface("eth1", "up", false, Some(100), 5000, 5000),
+    ];
+    assert_eq!(choose_interface(&no_ipv4, "auto"), Some(0));
+
+    let tie = vec![
+        net_iface("eth_b", "up", true, None, 10, 10),
+        net_iface("eth_a", "up", true, None, 10, 10),
+    ];
+    assert_eq!(choose_interface(&tie, "auto"), Some(1));
+
+    let none = vec![
+        net_iface("lo", "unknown", true, None, 0, 0),
+        net_iface("eth0", "down", true, None, 0, 0),
+    ];
+    assert_eq!(choose_interface(&none, "auto"), None);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn read_interface_parses_sysfs() {
+    use std::fs;
+
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path();
+
+    let eth0 = root.join("class/net/eth0");
+    fs::create_dir_all(eth0.join("statistics")).unwrap();
+    fs::write(eth0.join("operstate"), "up\n").unwrap();
+    fs::write(eth0.join("speed"), "1000\n").unwrap();
+    fs::write(eth0.join("statistics/rx_bytes"), "12345\n").unwrap();
+    fs::write(eth0.join("statistics/tx_bytes"), "6789\n").unwrap();
+    let raw = read_interface(root, "eth0", Some("192.0.2.5".to_string())).unwrap();
+    assert_eq!(
+        raw,
+        NetIfaceRaw {
+            name: "eth0".to_string(),
+            operstate: "up".to_string(),
+            has_ipv4: true,
+            speed_mbps: Some(1000),
+            rx_bytes: 12345,
+            tx_bytes: 6789,
+            ip: Some("192.0.2.5".to_string()),
+        }
+    );
+
+    let eth1 = root.join("class/net/eth1");
+    fs::create_dir_all(eth1.join("statistics")).unwrap();
+    fs::write(eth1.join("speed"), "-1\n").unwrap();
+    fs::write(eth1.join("statistics/rx_bytes"), "bad\n").unwrap();
+    let raw = read_interface(root, "eth1", None).unwrap();
+    assert_eq!(
+        raw,
+        NetIfaceRaw {
+            name: "eth1".to_string(),
+            operstate: "unknown".to_string(),
+            has_ipv4: false,
+            speed_mbps: None,
+            rx_bytes: 0,
+            tx_bytes: 0,
+            ip: None,
+        }
+    );
+
+    assert_eq!(
+        list_interfaces(root),
+        vec!["eth0".to_string(), "eth1".to_string()]
+    );
+    assert!(read_interface(root, "eth9", None).is_none());
 }

@@ -1,6 +1,7 @@
 pub mod disks;
 pub mod hwmon;
 pub mod mock;
+pub mod network;
 pub mod procfs;
 
 use chrono::{DateTime, Local, Utc};
