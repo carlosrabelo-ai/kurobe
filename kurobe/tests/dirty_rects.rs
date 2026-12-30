@@ -1,4 +1,6 @@
-use kurobe::gfx::diff::{DiffConfig, DiffError, Rect, TileMask, changed_tiles, diff_rects};
+use kurobe::gfx::diff::{
+    DiffConfig, DiffError, Rect, TileMask, changed_tiles, diff_classes, diff_rects,
+};
 use kurobe::gfx::rgb565::Rgb565Frame;
 
 fn frame(width: u16, height: u16, fill: u16) -> Rgb565Frame {
@@ -304,4 +306,79 @@ fn trims_rect_to_changed_pixel_bounding_box() {
             h: 1
         }]
     );
+}
+
+#[test]
+fn subtle_change_is_bulk() {
+    let prev = frame(16, 16, 0);
+    let mut cur = prev.clone();
+    cur.pixels[3 * 16 + 4] = 0x0001;
+    let (data, bulk) = diff_classes(&prev, &cur, &DiffConfig::default()).unwrap();
+    assert!(data.is_empty());
+    assert_eq!(
+        bulk,
+        vec![Rect {
+            x: 4,
+            y: 3,
+            w: 1,
+            h: 1
+        }]
+    );
+}
+
+#[test]
+fn strong_change_small_is_data_and_large_is_bulk() {
+    let config = DiffConfig {
+        bulk_px: 4,
+        ..DiffConfig::default()
+    };
+
+    let prev = frame(16, 16, 0);
+    let mut cur = prev.clone();
+    for y in 0..2 {
+        for x in 0..2 {
+            cur.pixels[y * 16 + x] = 0xF800;
+        }
+    }
+    let (data, bulk) = diff_classes(&prev, &cur, &config).unwrap();
+    assert_eq!(
+        data,
+        vec![Rect {
+            x: 0,
+            y: 0,
+            w: 2,
+            h: 2
+        }]
+    );
+    assert!(bulk.is_empty());
+
+    let prev = frame(32, 16, 0);
+    let mut cur = prev.clone();
+    for y in 0..4 {
+        for x in 0..8 {
+            cur.pixels[y * 32 + x] = 0xF800;
+        }
+    }
+    let (data, bulk) = diff_classes(&prev, &cur, &config).unwrap();
+    assert!(data.is_empty());
+    assert_eq!(
+        bulk,
+        vec![Rect {
+            x: 0,
+            y: 0,
+            w: 8,
+            h: 4
+        }]
+    );
+}
+
+#[test]
+fn unchanged_frames_return_empty() {
+    let prev = frame(16, 16, 0x1234);
+    let cur = prev.clone();
+    let config = DiffConfig::default();
+    assert!(diff_rects(&prev, &cur, &config).unwrap().is_empty());
+    let (data, bulk) = diff_classes(&prev, &cur, &config).unwrap();
+    assert!(data.is_empty());
+    assert!(bulk.is_empty());
 }

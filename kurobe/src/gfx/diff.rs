@@ -313,3 +313,84 @@ pub fn diff_rects(
     rects.sort_by_key(|rect| (rect.y, rect.x));
     Ok(rects)
 }
+
+fn pixel_magnitude(prev: u16, cur: u16) -> i32 {
+    let r1 = i32::from((prev >> 11) & 0x1F);
+    let g1 = i32::from((prev >> 5) & 0x3F);
+    let b1 = i32::from(prev & 0x1F);
+    let r2 = i32::from((cur >> 11) & 0x1F);
+    let g2 = i32::from((cur >> 5) & 0x3F);
+    let b2 = i32::from(cur & 0x1F);
+    ((r1 - r2) * 8)
+        .abs()
+        .max(((g1 - g2) * 4).abs())
+        .max(((b1 - b2) * 8).abs())
+}
+
+pub fn diff_classes(
+    prev: &Rgb565Frame,
+    cur: &Rgb565Frame,
+    cfg: &DiffConfig,
+) -> Result<(Vec<Rect>, Vec<Rect>), DiffError> {
+    let changed = changed_tiles(prev, cur, cfg.tile_px)?;
+    if !changed.tiles.iter().any(|&tile| tile) {
+        return Ok((Vec::new(), Vec::new()));
+    }
+    let tile = cfg.tile_px;
+    let width = u32::from(cur.width);
+    let cols = changed.cols;
+    let rows = changed.rows;
+    let mut strong = TileMask {
+        cols,
+        rows,
+        tiles: vec![false; cols * rows],
+    };
+    for ty in 0..rows {
+        for tx in 0..cols {
+            let index = ty * cols + tx;
+            if !changed.tiles[index] {
+                continue;
+            }
+            let x0 = tx as u32 * tile;
+            let y0 = ty as u32 * tile;
+            'pixels: for y in y0..y0 + tile {
+                for x in x0..x0 + tile {
+                    let pixel_index = (y * width + x) as usize;
+                    if pixel_magnitude(prev.pixels[pixel_index], cur.pixels[pixel_index])
+                        >= STRONG_THRESHOLD
+                    {
+                        strong.tiles[index] = true;
+                        break 'pixels;
+                    }
+                }
+            }
+        }
+    }
+    let weak = TileMask {
+        cols,
+        rows,
+        tiles: (0..cols * rows)
+            .map(|index| changed.tiles[index] && !strong.tiles[index])
+            .collect(),
+    };
+    let gap = cfg.merge_gap_px / tile;
+    let mut data = Vec::new();
+    let mut bulk = Vec::new();
+    for rect in merge_tile_mask(&strong, tile, gap) {
+        if let Some(trimmed) = trim_rect(prev, cur, rect) {
+            if rect.area() <= cfg.bulk_px {
+                data.push(trimmed);
+            } else {
+                bulk.push(trimmed);
+            }
+        }
+    }
+    for rect in merge_tile_mask(&weak, tile, gap) {
+        if let Some(trimmed) = trim_rect(prev, cur, rect) {
+            bulk.push(trimmed);
+        }
+    }
+    data.sort_by_key(|rect| (rect.y, rect.x));
+    bulk.sort_by_key(|rect| (rect.y, rect.x));
+    Ok((data, bulk))
+}
