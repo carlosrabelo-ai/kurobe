@@ -1,4 +1,8 @@
+use std::fs;
+use std::path::Path;
+
 use kurobe::gfx::canvas::{Canvas, GfxError, Rgba};
+use kurobe::gfx::png::{read_png, write_png};
 use kurobe::gfx::rgb565::{Rgb565Frame, rgb565_to_rgba, rgba_to_rgb565};
 use kurobe::gfx::rotate::Rotation;
 
@@ -228,4 +232,44 @@ fn frame_le_bytes_roundtrip_and_length_error() {
         error.to_string(),
         "rgb565 frame length mismatch: expected 8, got 7"
     );
+}
+
+#[test]
+fn png_export_and_read_roundtrip() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("pattern.png");
+    let mut pattern = Canvas::new(8, 4, Rgba::rgb(0, 0, 0)).unwrap();
+    for y in 0..4 {
+        for x in 0..8 {
+            pattern.put_pixel(
+                x,
+                y,
+                Rgba::rgb(
+                    (x * 31 + y * 11) as u8,
+                    (y * 53 + x * 7) as u8,
+                    (x * y * 13) as u8,
+                ),
+            );
+        }
+    }
+    write_png(&path, &pattern).unwrap();
+    let read = read_png(&path).unwrap();
+    assert_eq!(read.width(), 8);
+    assert_eq!(read.height(), 4);
+    assert_eq!(read.pixels(), pattern.pixels());
+
+    let sample_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .join("target")
+        .join("test-output")
+        .join("gfx_sample.png");
+    fs::create_dir_all(sample_path.parent().unwrap()).unwrap();
+    let mut sample = Canvas::new(480, 320, Rgba::rgb(16, 16, 24)).unwrap();
+    sample.fill_rect(0, 0, 240, 160, Rgba::rgb(220, 40, 40));
+    sample.fill_rect(240, 0, 240, 160, Rgba::rgb(40, 200, 80));
+    sample.fill_rect(0, 160, 240, 160, Rgba::rgb(40, 80, 220));
+    sample.fill_rect(240, 160, 240, 160, Rgba::rgb(240, 220, 40));
+    write_png(&sample_path, &sample).unwrap();
+    assert!(sample_path.exists());
 }
