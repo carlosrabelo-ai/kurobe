@@ -6,7 +6,8 @@ use kurobe::sensors::hwmon::{
     parse_freq_input, parse_power_input, parse_temp_input, resolve_cpu_clock,
 };
 use kurobe::sensors::network::{
-    NetIfaceRaw, choose_interface, is_virtual_interface, list_interfaces, read_interface,
+    NetIfaceRaw, NetworkRateSampler, choose_interface, is_virtual_interface, list_interfaces,
+    read_interface,
 };
 
 fn temp(label: Option<&str>, c: f64) -> HwmonTemp {
@@ -421,4 +422,62 @@ fn read_interface_parses_sysfs() {
         vec!["eth0".to_string(), "eth1".to_string()]
     );
     assert!(read_interface(root, "eth9", None).is_none());
+}
+
+#[test]
+fn network_rate_sampler_delta_history_and_limit() {
+    let mut sampler = NetworkRateSampler::new();
+    let first = sampler.update(1000, &net_iface("eth0", "up", true, Some(1000), 1000, 500));
+    assert_eq!(first.iface, "eth0");
+    assert_eq!(first.speed_mbps, Some(1000));
+    assert_eq!(first.down_bps, 0.0);
+    assert_eq!(first.up_bps, 0.0);
+    assert_eq!(first.down_hist, vec![0.0]);
+    assert_eq!(first.up_hist, vec![0.0]);
+
+    let second = sampler.update(2000, &net_iface("eth0", "up", true, Some(1000), 3000, 700));
+    assert_eq!(second.down_bps, 2000.0);
+    assert_eq!(second.up_bps, 200.0);
+    assert_eq!(second.down_hist, vec![0.0, 2000.0]);
+    assert_eq!(second.up_hist, vec![0.0, 200.0]);
+
+    let mut sampler = NetworkRateSampler::new();
+    let mut last = None;
+    for index in 0..70u64 {
+        let now = 1000 + index * 1000;
+        let raw = net_iface("eth0", "up", true, Some(1000), index * 1000, index * 500);
+        last = Some(sampler.update(now, &raw));
+    }
+    let last = last.unwrap();
+    assert_eq!(last.down_hist.len(), 60);
+    assert_eq!(last.up_hist.len(), 60);
+    assert_eq!(last.down_hist[0], 1000.0);
+    assert_eq!(last.down_hist[59], 1000.0);
+    assert_eq!(last.up_hist[0], 500.0);
+    assert_eq!(last.up_hist[59], 500.0);
+
+    let changed = sampler.update(
+        200_000,
+        &net_iface("eth1", "up", true, Some(100), 5000, 5000),
+    );
+    assert_eq!(changed.iface, "eth1");
+    assert_eq!(changed.rx_bytes, 5000);
+    assert_eq!(changed.down_bps, 0.0);
+    assert_eq!(changed.up_bps, 0.0);
+    assert_eq!(changed.down_hist, vec![0.0]);
+    assert_eq!(changed.up_hist, vec![0.0]);
+
+    let after_change = sampler.update(
+        201_000,
+        &net_iface("eth1", "up", true, Some(100), 7000, 5500),
+    );
+    assert_eq!(after_change.down_bps, 2000.0);
+    assert_eq!(after_change.up_bps, 500.0);
+
+    let stalled = sampler.update(
+        201_000,
+        &net_iface("eth1", "up", true, Some(100), 7000, 5500),
+    );
+    assert_eq!(stalled.down_bps, 0.0);
+    assert_eq!(stalled.up_bps, 0.0);
 }
