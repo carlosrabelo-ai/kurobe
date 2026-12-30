@@ -1,8 +1,13 @@
+use kurobe::config::pages::TextSpec;
+use kurobe::render::format::{
+    ResolvedText, format_metric, format_template, resolve_text, resolve_text_color,
+};
 use kurobe::render::palette::{
     arc_color, bar_color, clamp01, heat_color, lerp_color, parse_color, scale_color, segment_color,
     spectrum_color,
 };
 use kurobe::render::theme::Theme;
+use kurobe::sensors::MetricValue;
 
 #[test]
 fn semantic_scale_boundaries_and_gradient() {
@@ -125,4 +130,133 @@ fn bar_arc_and_segment_color_choices() {
         segment_color(90.0, 100.0, None, Some(60.0), Some(90.0), &theme),
         theme.colors.red
     );
+}
+
+#[test]
+fn format_metric_and_template_resolution() {
+    assert_eq!(format_metric(&MetricValue::Unavailable, None), "--");
+    assert_eq!(
+        format_metric(&MetricValue::Str("abc".to_string()), Some(1)),
+        "abc"
+    );
+    assert_eq!(format_metric(&MetricValue::Int(45), None), "45");
+    assert_eq!(format_metric(&MetricValue::Int(45), Some(1)), "45.0");
+    assert_eq!(format_metric(&MetricValue::Float(45.0), None), "45");
+    assert_eq!(format_metric(&MetricValue::Float(45.5), None), "45.5");
+    assert_eq!(format_metric(&MetricValue::Float(45.567), None), "45.57");
+    assert_eq!(format_metric(&MetricValue::Float(45.567), Some(0)), "46");
+    assert_eq!(format_metric(&MetricValue::Float(45.567), Some(2)), "45.57");
+    assert_eq!(format_metric(&MetricValue::Float(45.0), Some(1)), "45.0");
+    assert_eq!(format_metric(&MetricValue::List(Vec::new()), None), "--");
+    assert_eq!(format_metric(&MetricValue::Object(Vec::new()), None), "--");
+
+    let lookup = |key: &str| match key {
+        "cpu_load" => MetricValue::Float(45.567),
+        "mem_used" => MetricValue::Float(3.2),
+        "name" => MetricValue::Str("Bob".to_string()),
+        _ => MetricValue::Unavailable,
+    };
+    assert_eq!(
+        format_template(
+            "CPU {cpu_load:.0f}% {{x}} {name} {mem_used:.1f} {missing}",
+            &lookup
+        ),
+        "CPU 46% {x} Bob 3.2 --"
+    );
+    assert_eq!(format_template("bad {unclosed", &lookup), "bad {unclosed");
+}
+
+#[test]
+fn text_spec_color_rules() {
+    let theme = Theme::default();
+    let lookup = |key: &str| match key {
+        "cpu_temp" => MetricValue::Float(55.0),
+        "mem_pct" => MetricValue::Float(80.0),
+        "cpu" => MetricValue::Float(70.0),
+        "name" => MetricValue::Str("Bob".to_string()),
+        _ => MetricValue::Unavailable,
+    };
+    assert_eq!(
+        resolve_text(
+            &TextSpec::Plain("Hello {name}".to_string()),
+            &lookup,
+            &theme
+        ),
+        ResolvedText {
+            text: "Hello Bob".to_string(),
+            color: theme.colors.white
+        }
+    );
+    let temp = resolve_text(
+        &TextSpec::Fancy {
+            text: "{cpu_temp:.0f}".to_string(),
+            value: Some("cpu_temp".to_string()),
+            color: Some("cyan".to_string()),
+            warn: None,
+            crit: None,
+        },
+        &lookup,
+        &theme,
+    );
+    assert_eq!(temp.text, "55");
+    assert_eq!(temp.color, scale_color(theme.scale, 55.0, &theme));
+    let util = resolve_text(
+        &TextSpec::Fancy {
+            text: "{mem_pct:.0f}".to_string(),
+            value: Some("mem_pct".to_string()),
+            color: Some("cyan".to_string()),
+            warn: None,
+            crit: None,
+        },
+        &lookup,
+        &theme,
+    );
+    assert_eq!(util.text, "80");
+    assert_eq!(util.color, scale_color(theme.scale, 80.0, &theme));
+    let cpu = resolve_text(
+        &TextSpec::Fancy {
+            text: String::new(),
+            value: Some("cpu".to_string()),
+            color: Some("cyan".to_string()),
+            warn: None,
+            crit: None,
+        },
+        &lookup,
+        &theme,
+    );
+    assert_eq!(cpu.text, "");
+    assert_eq!(cpu.color, scale_color(theme.scale, 70.0, &theme));
+
+    assert_eq!(
+        resolve_text_color(
+            Some("other"),
+            Some(95.0),
+            Some(70.0),
+            Some(90.0),
+            Some("cyan"),
+            &theme
+        ),
+        theme.colors.magenta
+    );
+    assert_eq!(
+        resolve_text_color(
+            Some("other"),
+            Some(80.0),
+            Some(70.0),
+            Some(90.0),
+            Some("cyan"),
+            &theme
+        ),
+        theme.colors.orange
+    );
+    assert_eq!(
+        resolve_text_color(None, None, None, None, Some("cyan"), &theme),
+        theme.colors.cyan
+    );
+    for name in ["heat", "spectrum", "unknown"] {
+        assert_eq!(
+            resolve_text_color(None, None, None, None, Some(name), &theme),
+            theme.colors.white
+        );
+    }
 }
