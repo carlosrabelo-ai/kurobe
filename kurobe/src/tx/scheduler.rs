@@ -1,3 +1,5 @@
+use std::collections::VecDeque;
+
 use crate::gfx::diff::{
     DEFAULT_BAND_BUDGET_BYTES, DEFAULT_BULK_PX, DEFAULT_MAX_BLOCK_PX, DEFAULT_MERGE_GAP_PX,
     DEFAULT_REFRESH_BAND_PX, DEFAULT_TILE_PX, DiffConfig, Rect,
@@ -159,4 +161,35 @@ pub fn split_to_fit(rect: Rect, budget: usize) -> Vec<Rect> {
         }
     }
     blocks
+}
+
+pub fn take(blocks: Vec<Block>, budget: usize) -> (Vec<Block>, Vec<Block>) {
+    if budget == 0 {
+        return (blocks, Vec::new());
+    }
+    let budget = budget.max(MIN_BUDGET);
+    let mut queue: VecDeque<Block> = blocks.into();
+    let mut chosen = Vec::new();
+    let mut used = 0usize;
+    while let Some(front) = queue.front().copied() {
+        let size = wire_bytes(front.rect);
+        if size > budget {
+            queue.pop_front();
+            let pieces = split_to_fit(front.rect, budget);
+            for rect in pieces.into_iter().rev() {
+                queue.push_front(Block {
+                    priority: front.priority,
+                    rect,
+                });
+            }
+            continue;
+        }
+        if used.saturating_add(size) > budget {
+            break;
+        }
+        queue.pop_front();
+        used += size;
+        chosen.push(front);
+    }
+    (chosen, queue.into_iter().collect())
 }

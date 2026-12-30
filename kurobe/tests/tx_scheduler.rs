@@ -1,6 +1,7 @@
 use kurobe::gfx::diff::Rect;
 use kurobe::tx::scheduler::{
-    SlowConfig, TxConfig, TxMode, latency_estimate, rect_bytes, split_to_fit, wire_bytes,
+    Block, Priority, SlowConfig, TxConfig, TxMode, latency_estimate, rect_bytes, split_to_fit,
+    take, wire_bytes,
 };
 
 #[test]
@@ -203,4 +204,181 @@ fn split_to_fit_respects_budget_and_covers_rect() {
         h: 20,
     };
     assert_eq!(split_to_fit(rect, 0), vec![rect]);
+}
+
+fn block(priority: Priority, rect: Rect) -> Block {
+    Block { priority, rect }
+}
+
+#[test]
+fn take_enforces_budget_and_preserves_order() {
+    let blocks = vec![
+        block(
+            Priority::Data,
+            Rect {
+                x: 0,
+                y: 0,
+                w: 100,
+                h: 2,
+            },
+        ),
+        block(
+            Priority::Bulk,
+            Rect {
+                x: 0,
+                y: 2,
+                w: 100,
+                h: 3,
+            },
+        ),
+        block(
+            Priority::Healing,
+            Rect {
+                x: 0,
+                y: 5,
+                w: 10,
+                h: 1,
+            },
+        ),
+        block(
+            Priority::Data,
+            Rect {
+                x: 0,
+                y: 6,
+                w: 10,
+                h: 1,
+            },
+        ),
+    ];
+    let (chosen, rest) = take(blocks.clone(), 1024);
+    assert_eq!(chosen, blocks[..2].to_vec());
+    assert_eq!(rest, blocks[2..].to_vec());
+    let chosen_bytes: usize = chosen.iter().map(|item| wire_bytes(item.rect)).sum();
+    assert!(chosen_bytes <= 1024);
+}
+
+#[test]
+fn take_splits_front_block_larger_than_budget() {
+    let big = block(
+        Priority::Bulk,
+        Rect {
+            x: 10,
+            y: 20,
+            w: 320,
+            h: 4,
+        },
+    );
+    let (chosen, rest) = take(vec![big], 1024);
+    assert_eq!(chosen.len(), 1);
+    assert_eq!(
+        chosen[0],
+        block(
+            Priority::Bulk,
+            Rect {
+                x: 10,
+                y: 20,
+                w: 320,
+                h: 1
+            }
+        )
+    );
+    assert!(chosen.iter().all(|item| wire_bytes(item.rect) <= 1024));
+    assert_eq!(
+        rest,
+        vec![
+            block(
+                Priority::Bulk,
+                Rect {
+                    x: 10,
+                    y: 21,
+                    w: 320,
+                    h: 1
+                }
+            ),
+            block(
+                Priority::Bulk,
+                Rect {
+                    x: 10,
+                    y: 22,
+                    w: 320,
+                    h: 1
+                }
+            ),
+            block(
+                Priority::Bulk,
+                Rect {
+                    x: 10,
+                    y: 23,
+                    w: 320,
+                    h: 1
+                }
+            )
+        ]
+    );
+}
+
+#[test]
+fn take_stops_at_first_block_that_does_not_fit_remaining_budget() {
+    let blocks = vec![
+        block(
+            Priority::Data,
+            Rect {
+                x: 0,
+                y: 0,
+                w: 397,
+                h: 1,
+            },
+        ),
+        block(
+            Priority::Data,
+            Rect {
+                x: 0,
+                y: 1,
+                w: 397,
+                h: 1,
+            },
+        ),
+        block(
+            Priority::Data,
+            Rect {
+                x: 0,
+                y: 2,
+                w: 47,
+                h: 1,
+            },
+        ),
+    ];
+    assert_eq!(wire_bytes(blocks[0].rect), 800);
+    assert_eq!(wire_bytes(blocks[1].rect), 800);
+    assert_eq!(wire_bytes(blocks[2].rect), 100);
+    let (chosen, rest) = take(blocks.clone(), 1024);
+    assert_eq!(chosen, vec![blocks[0]]);
+    assert_eq!(rest, vec![blocks[1], blocks[2]]);
+}
+
+#[test]
+fn take_unlimited_returns_all_blocks() {
+    let blocks = vec![
+        block(
+            Priority::Data,
+            Rect {
+                x: 0,
+                y: 0,
+                w: 100,
+                h: 2,
+            },
+        ),
+        block(
+            Priority::Bulk,
+            Rect {
+                x: 0,
+                y: 2,
+                w: 100,
+                h: 3,
+            },
+        ),
+    ];
+    let (chosen, rest) = take(blocks.clone(), 0);
+    assert_eq!(chosen, blocks);
+    assert!(rest.is_empty());
 }
