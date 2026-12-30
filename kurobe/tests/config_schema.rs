@@ -4,6 +4,7 @@ use kurobe::config::load::{
     enforce_panel_rotation, load_config_file, validate_config_text, validate_home_page,
 };
 use kurobe::config::model::{AlertTint, Config, DisplaySection, NightMode, TimeOfDay, TintStyle};
+use kurobe::config::pages::{FormatToken, parse_format};
 use kurobe::tx::scheduler::{SlowConfig, TxMode};
 
 #[test]
@@ -385,4 +386,48 @@ fn home_page_validation_clears_unknown_id() {
     };
     assert_eq!(validate_home_page(&mut config, &ids), None);
     assert_eq!(config.home_page, Some("cpu".to_string()));
+}
+
+#[test]
+fn format_token_grammar() {
+    let tokens = parse_format("CPU {cpu_load:.0f}% {{x}} {mem_used:.1f} {bad");
+    assert_eq!(
+        tokens,
+        vec![
+            FormatToken::Literal("CPU ".to_string()),
+            FormatToken::Placeholder {
+                key: "cpu_load".to_string(),
+                decimals: Some(0)
+            },
+            FormatToken::Literal("% {x} ".to_string()),
+            FormatToken::Placeholder {
+                key: "mem_used".to_string(),
+                decimals: Some(1)
+            },
+            FormatToken::Literal(" {bad".to_string()),
+        ]
+    );
+    assert_eq!(
+        parse_format("{key}"),
+        vec![FormatToken::Placeholder {
+            key: "key".to_string(),
+            decimals: None
+        }]
+    );
+    assert_eq!(
+        parse_format("{key:.5x}"),
+        vec![FormatToken::Literal("{key:.5x}".to_string())]
+    );
+    assert_eq!(
+        parse_format("{}"),
+        vec![FormatToken::Literal("{}".to_string())]
+    );
+    assert_eq!(
+        parse_format("{1bad}"),
+        vec![FormatToken::Literal("{1bad}".to_string())]
+    );
+    assert_eq!(
+        parse_format("a}}b"),
+        vec![FormatToken::Literal("a}b".to_string())]
+    );
 }
