@@ -2,7 +2,7 @@ MAKEFLAGS += --no-print-directory
 
 .DEFAULT_GOAL := help
 
-.PHONY: help
+.PHONY: build build-linux help setup
 
 help: ## Show available targets
 	@echo "kurobe - Available targets"
@@ -10,3 +10,12 @@ help: ## Show available targets
 	@grep -hE '^[a-zA-Z_-]+:.*## ' $(MAKEFILE_LIST) \
 		| sort \
 		| awk 'BEGIN {FS = ":.*## "} {printf "  %-15s %s\n", $$1, $$2}'
+
+setup: ## Fetch crate dependencies
+	@../.make/setup.sh
+
+build: ## Debug build into target/debug/
+	@../.make/build.sh
+
+build-linux: ## Release build for Linux into target/release/
+	@../.make/build-linux.sh
