@@ -1,7 +1,12 @@
 use std::cell::RefCell;
+use std::fs;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
+use kurobe::display::recovery::{
+    RUNNING_FLAG_FILE, clear_running, mark_running, running_flag_path, was_abnormal,
+};
 use kurobe::display::transport::{SerialError, SerialTransport};
 use kurobe::display::{Display, DisplayConfig, DisplayError};
 use kurobe::protocol::{
@@ -313,4 +318,39 @@ fn link_loss_on_bitmap_marks_disconnected() {
     );
     assert!(!display.connected());
     assert!(display.needs_flood());
+}
+
+#[test]
+fn running_flag_mark_clear_and_abnormal_detection() {
+    let temp = tempfile::tempdir().unwrap();
+    let state_dir = temp.path().join("state");
+    let flag_path = running_flag_path(&state_dir);
+    assert_eq!(flag_path, state_dir.join("running.flag"));
+    assert_eq!(RUNNING_FLAG_FILE, "running.flag");
+    assert!(!was_abnormal(&flag_path));
+
+    let temporary = PathBuf::from(format!("{}.tmp", flag_path.display()));
+    mark_running(&flag_path, 4321, 1_700_000_000).unwrap();
+    assert_eq!(
+        fs::read_to_string(&flag_path).unwrap(),
+        "pid=4321\nstarted_at=1700000000\n"
+    );
+    assert!(was_abnormal(&flag_path));
+    assert!(!temporary.exists());
+
+    mark_running(&flag_path, 8765, 1_700_000_001).unwrap();
+    assert_eq!(
+        fs::read_to_string(&flag_path).unwrap(),
+        "pid=8765\nstarted_at=1700000001\n"
+    );
+    assert!(!temporary.exists());
+    assert!(was_abnormal(&flag_path));
+
+    fs::write(&flag_path, "junk").unwrap();
+    assert!(was_abnormal(&flag_path));
+
+    clear_running(&flag_path).unwrap();
+    assert!(!flag_path.exists());
+    assert!(!was_abnormal(&flag_path));
+    clear_running(&flag_path).unwrap();
 }

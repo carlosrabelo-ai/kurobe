@@ -1,4 +1,5 @@
 pub mod device;
+pub mod recovery;
 pub mod transport;
 
 use std::fmt::{self, Formatter};
