@@ -1,13 +1,17 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use kurobe::config::model::{AlertTint, ThemeOverrides, TintStyle};
-use kurobe::config::pages::{BarSpec, ListCard, ListSource, MaxSpec, RowTemplate, TextSpec};
+use kurobe::config::model::{AlertTint, LayoutConfig, ThemeOverrides, TintStyle};
+use kurobe::config::pages::{
+    BarSpec, ListCard, ListSource, MaxSpec, Page, RowTemplate, TextSpec, builtin_pages,
+};
 use kurobe::gfx::canvas::{Canvas, Rgba};
+use kurobe::gfx::png::write_png;
 use kurobe::render::alert::{AlertOutput, AlertTinter, apply_tint, severity};
 use kurobe::render::format::{
     ResolvedText, format_metric, format_template, resolve_text, resolve_text_color,
 };
+use kurobe::render::pages::{ImageCache, render_page};
 use kurobe::render::palette::{
     arc_color, bar_color, clamp01, heat_color, lerp_color, parse_color, scale_color, segment_color,
     spectrum_color,
@@ -15,6 +19,7 @@ use kurobe::render::palette::{
 use kurobe::render::text::{TextAlign, draw_text, glyph_rows, text_height, text_width};
 use kurobe::render::theme::{BUILTIN_THEMES, Theme, builtin_theme_yaml, load_theme};
 use kurobe::render::widgets::{resolve_bar, resolve_list_rows, spark_points};
+use kurobe::sensors::mock::mock_snapshot;
 use kurobe::sensors::{CpuMetrics, GpuMetrics, MemoryMetrics, MetricValue, Snapshot};
 
 #[test]
@@ -858,4 +863,130 @@ fn spark_points_normalization_and_single_point() {
     assert!(points.windows(2).all(|pair| pair[0].0 < pair[1].0));
     assert_eq!(points.first().unwrap().0, 0);
     assert_eq!(points.last().unwrap().0, 9);
+}
+
+fn region_has_non_background(canvas: &Canvas, x0: u32, y0: u32, x1: u32, y1: u32) -> bool {
+    for y in y0..y1 {
+        for x in x0..x1 {
+            if canvas.get(x, y) != Some(Rgba::rgb(0x0a, 0x0a, 0x12)) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+#[test]
+fn render_all_builtin_pages_with_mock() {
+    let pages = builtin_pages();
+    assert_eq!(pages.pages.len(), 7);
+    let snapshot = mock_snapshot(0);
+    let no_gpu = Snapshot {
+        gpu: None,
+        ..mock_snapshot(0)
+    };
+    let theme = Theme::default();
+    let layout = LayoutConfig::default();
+    let tint = AlertTinter::new().update(&snapshot, &AlertTint::default(), 10.0);
+    let mut images = ImageCache::new();
+    let mut rendered = Vec::new();
+    for page in &pages.pages {
+        let canvas = render_page(page, &snapshot, &theme, &layout, &tint, &mut images);
+        assert_eq!(canvas.width(), 480);
+        assert_eq!(canvas.height(), 320);
+        assert!(
+            region_has_non_background(&canvas, 8, 8, 200, 26),
+            "title missing on {}",
+            page.id
+        );
+        assert!(
+            region_has_non_background(&canvas, 20, 80, 220, 270),
+            "ring missing on {}",
+            page.id
+        );
+        assert!(
+            region_has_non_background(&canvas, 240, 24, 472, 312),
+            "cards missing on {}",
+            page.id
+        );
+        rendered.push(canvas);
+
+        let canvas = render_page(page, &no_gpu, &theme, &layout, &tint, &mut images);
+        assert_eq!(canvas.width(), 480);
+        assert_eq!(canvas.height(), 320);
+    }
+    for pair in rendered.windows(2) {
+        assert_ne!(pair[0], pair[1]);
+    }
+    assert!(images.warnings().is_empty(), "{:?}", images.warnings());
+}
+
+#[test]
+fn render_background_logo_scaling_and_missing_warning() {
+    let directory = tempfile::tempdir().unwrap();
+    let background_path = directory.path().join("bg.png");
+    let background = Canvas::new(20, 10, Rgba::rgb(10, 200, 30)).unwrap();
+    write_png(&background_path, &background).unwrap();
+    let logo_path = directory.path().join("logo.png");
+    let logo = Canvas::new(20, 10, Rgba::rgb(255, 0, 0)).unwrap();
+    write_png(&logo_path, &logo).unwrap();
+
+    let page = Page {
+        id: "p".to_string(),
+        title: "T".to_string(),
+        logos: None,
+        ring: None,
+        cards: Vec::new(),
+    };
+    let snapshot = mock_snapshot(0);
+    let theme = Theme {
+        background: Some(background_path),
+        logos: Some(vec![logo_path.clone(), logo_path]),
+        ..Theme::default()
+    };
+    let layout = LayoutConfig::default();
+    let tint = AlertOutput {
+        level: 0.0,
+        quantized: 0.0,
+        alpha: 0.0,
+        style: TintStyle::Background,
+    };
+    let mut images = ImageCache::new();
+    let canvas = render_page(&page, &snapshot, &theme, &layout, &tint, &mut images);
+    assert_eq!(canvas.get(240, 160), Some(Rgba::rgb(10, 200, 30)));
+    assert_eq!(canvas.get(479, 319), Some(Rgba::rgb(10, 200, 30)));
+    assert_eq!(canvas.get(20, 300), Some(Rgba::rgb(255, 0, 0)));
+    assert_eq!(canvas.get(200, 300), Some(Rgba::rgb(255, 0, 0)));
+    assert!(images.warnings().is_empty());
+
+    let missing = directory.path().join("missing.png");
+    let missing_theme = Theme {
+        background: Some(missing.clone()),
+        logos: Some(vec![missing.clone()]),
+        ..Theme::default()
+    };
+    let mut images = ImageCache::new();
+    let canvas = render_page(
+        &page,
+        &snapshot,
+        &missing_theme,
+        &layout,
+        &tint,
+        &mut images,
+    );
+    assert_eq!(canvas.width(), 480);
+    assert_eq!(images.warnings().len(), 1);
+    assert!(images.warnings()[0].starts_with(&format!(
+        "render: failed to read png {}: ",
+        missing.display()
+    )));
+    let _ = render_page(
+        &page,
+        &snapshot,
+        &missing_theme,
+        &layout,
+        &tint,
+        &mut images,
+    );
+    assert_eq!(images.warnings().len(), 1);
 }
