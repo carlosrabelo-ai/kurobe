@@ -1,8 +1,8 @@
 use std::path::PathBuf;
 
 use kurobe::sensors::hwmon::{
-    HwmonDevice, HwmonTemp, cpu_temp_and_power, discover_hwmon, parse_freq_input,
-    parse_power_input, parse_temp_input,
+    HwmonDevice, HwmonTemp, cpu_clock_from_sysfs, cpu_temp_and_power, discover_hwmon,
+    parse_freq_input, parse_power_input, parse_temp_input, resolve_cpu_clock,
 };
 
 fn temp(label: Option<&str>, c: f64) -> HwmonTemp {
@@ -142,4 +142,50 @@ fn cpu_temp_and_power_prefers_package_then_tctl_then_max() {
         device("fan1", vec![temp(None, 99.0)], Some(5.0)),
     ];
     assert_eq!(cpu_temp_and_power(&empty), (None, None, None));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn cpu_clock_from_sysfs_max_and_cpuinfo_fallback() {
+    use std::fs;
+
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path();
+    let cpu_root = root.join("devices").join("system").join("cpu");
+
+    let cpu0 = cpu_root.join("cpu0").join("cpufreq");
+    fs::create_dir_all(&cpu0).unwrap();
+    fs::write(cpu0.join("scaling_cur_freq"), "2400000\n").unwrap();
+
+    let cpu1 = cpu_root.join("cpu1").join("cpufreq");
+    fs::create_dir_all(&cpu1).unwrap();
+    fs::write(cpu1.join("scaling_cur_freq"), "bad\n").unwrap();
+    fs::write(cpu1.join("cpuinfo_cur_freq"), "3200000\n").unwrap();
+
+    let cpu2 = cpu_root.join("cpu2").join("cpufreq");
+    fs::create_dir_all(&cpu2).unwrap();
+    fs::write(cpu2.join("scaling_cur_freq"), "4500000\n").unwrap();
+
+    fs::create_dir_all(cpu_root.join("cpu3")).unwrap();
+    assert_eq!(cpu_clock_from_sysfs(root), Some(4.5));
+    assert_eq!(resolve_cpu_clock(root, "cpu MHz : 2000.0\n"), Some(4.5));
+
+    let fallback = tempfile::tempdir().unwrap();
+    let fb_cpufreq = fallback
+        .path()
+        .join("devices")
+        .join("system")
+        .join("cpu")
+        .join("cpu0")
+        .join("cpufreq");
+    fs::create_dir_all(&fb_cpufreq).unwrap();
+    fs::write(fb_cpufreq.join("scaling_cur_freq"), "bad\n").unwrap();
+    fs::write(fb_cpufreq.join("cpuinfo_cur_freq"), "3200000\n").unwrap();
+    assert_eq!(cpu_clock_from_sysfs(fallback.path()), Some(3.2));
+
+    let missing = tempfile::tempdir().unwrap();
+    assert_eq!(cpu_clock_from_sysfs(missing.path()), None);
+    let from_cpuinfo = resolve_cpu_clock(missing.path(), "cpu MHz : 3650.5\n").unwrap();
+    assert!((from_cpuinfo - 3.6505).abs() < 1e-12);
+    assert_eq!(resolve_cpu_clock(missing.path(), "processor : 0\n"), None);
 }

@@ -1,6 +1,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::sensors::procfs::parse_cpuinfo_mhz;
+
 pub const CPU_HWMON_NAMES: &[&str] = &[
     "coretemp",
     "k10temp",
@@ -173,4 +175,55 @@ pub fn cpu_temp_and_power(devices: &[HwmonDevice]) -> (Option<f64>, Option<f64>,
         }
     }
     (primary.or(max_temp), max_temp, power_w)
+}
+
+pub fn cpu_clock_from_sysfs(sys_root: &Path) -> Option<f64> {
+    let cpu_root = sys_root.join("devices").join("system").join("cpu");
+    let Ok(entries) = fs::read_dir(&cpu_root) else {
+        return None;
+    };
+    let mut cpus: Vec<(u32, PathBuf)> = Vec::new();
+    for entry in entries.flatten() {
+        let file_name = entry.file_name();
+        let Some(name) = file_name.to_str() else {
+            continue;
+        };
+        let Some(rest) = name.strip_prefix("cpu") else {
+            continue;
+        };
+        if rest.is_empty() || !rest.chars().all(|character| character.is_ascii_digit()) {
+            continue;
+        }
+        let Ok(index) = rest.parse::<u32>() else {
+            continue;
+        };
+        let cpufreq = entry.path().join("cpufreq");
+        if cpufreq.is_dir() {
+            cpus.push((index, cpufreq));
+        }
+    }
+    cpus.sort_by_key(|(index, _)| *index);
+
+    let mut max_ghz: Option<f64> = None;
+    for (_, cpufreq) in cpus {
+        let value = fs::read_to_string(cpufreq.join("scaling_cur_freq"))
+            .ok()
+            .and_then(|text| text.trim().parse::<f64>().ok())
+            .or_else(|| {
+                fs::read_to_string(cpufreq.join("cpuinfo_cur_freq"))
+                    .ok()
+                    .and_then(|text| text.trim().parse::<f64>().ok())
+            });
+        if let Some(khz) = value
+            && khz.is_finite()
+        {
+            let ghz = khz / 1_000_000.0;
+            max_ghz = Some(max_ghz.map_or(ghz, |current: f64| current.max(ghz)));
+        }
+    }
+    max_ghz
+}
+
+pub fn resolve_cpu_clock(sys_root: &Path, cpuinfo: &str) -> Option<f64> {
+    cpu_clock_from_sysfs(sys_root).or_else(|| parse_cpuinfo_mhz(cpuinfo))
 }
