@@ -5,11 +5,16 @@ use kurobe::display::transport::{SerialError, SerialTransport};
 use kurobe::display::{Display, DisplayConfig, DisplayError};
 use kurobe::gfx::diff::Rect;
 use kurobe::gfx::rgb565::Rgb565Frame;
+use kurobe::sensors::{
+    CpuMetrics, DiskMetrics, GpuMetrics, MemoryMetrics, NetworkMetrics, ProcMetric, Snapshot,
+    SystemMetrics,
+};
 use kurobe::tx::builder::{blocks_for, blocks_for_unlimited, full_frame_blocks};
 use kurobe::tx::scheduler::{
     Block, Priority, SchedulerState, SlowConfig, TxConfig, TxMode, apply_sent_block,
     latency_estimate, plan_cycle, rect_bytes, split_to_fit, take, wire_bytes,
 };
+use kurobe::tx::slow::{effective_rotate_s, hold_noncritical};
 use kurobe::tx::transmitter::{TransmitError, Transmitter};
 
 #[test]
@@ -1130,4 +1135,162 @@ fn transmitter_controls_encode_brightness_and_screen_commands() {
     assert_eq!(state.writes[6], vec![0, 0, 0, 0, 0, 109]);
     assert_eq!(state.writes[7], vec![0, 0, 0, 0, 0, 102]);
     assert_eq!(state.writes[8], vec![0, 0, 0, 0, 0, 101]);
+}
+
+#[test]
+fn slow_hold_noncritical_keeps_live_fields() {
+    let prev = Snapshot {
+        captured_at_ms: 100,
+        cpu: CpuMetrics {
+            name: "Prev CPU".to_string(),
+            load_pct: 10.0,
+            threads: vec![10.0, 20.0],
+            temp_c: Some(40.0),
+            temp_max_c: Some(45.0),
+            clock_ghz: Some(2.0),
+            power_w: Some(30.0),
+        },
+        gpu: Some(GpuMetrics {
+            name: "Prev GPU".to_string(),
+            ..GpuMetrics::default()
+        }),
+        memory: MemoryMetrics {
+            total_bytes: 1000,
+            used_bytes: 400,
+            avail_bytes: 600,
+            pct: 40.0,
+            swap_total_bytes: 200,
+            swap_used_bytes: 100,
+            swap_pct: 50.0,
+        },
+        disks: vec![DiskMetrics {
+            name: "prevdisk".to_string(),
+            total_bytes: 10,
+            ..DiskMetrics::default()
+        }],
+        network: NetworkMetrics {
+            iface: "prev0".to_string(),
+            ip: Some("10.0.0.1".to_string()),
+            down_bps: 111.0,
+            ..NetworkMetrics::default()
+        },
+        system: SystemMetrics {
+            uptime_s: 100,
+            procs: 50,
+            load_avg: [1.0, 2.0, 3.0],
+            now_unix: 5000,
+            proc_cpu: vec![ProcMetric {
+                name: "prevproc".to_string(),
+                cpu_pct: 1.0,
+                ..ProcMetric::default()
+            }],
+            proc_mem: vec![ProcMetric {
+                name: "prevmem".to_string(),
+                mem_pct: 2.0,
+                ..ProcMetric::default()
+            }],
+        },
+    };
+    let cur = Snapshot {
+        captured_at_ms: 200,
+        cpu: CpuMetrics {
+            name: "Cur CPU".to_string(),
+            load_pct: 90.0,
+            threads: vec![90.0],
+            temp_c: Some(80.0),
+            temp_max_c: Some(85.0),
+            clock_ghz: Some(4.0),
+            power_w: Some(70.0),
+        },
+        gpu: None,
+        memory: MemoryMetrics {
+            total_bytes: 2000,
+            used_bytes: 1500,
+            avail_bytes: 500,
+            pct: 75.0,
+            swap_total_bytes: 999,
+            swap_used_bytes: 999,
+            swap_pct: 99.0,
+        },
+        disks: vec![DiskMetrics {
+            name: "curdisk".to_string(),
+            total_bytes: 20,
+            ..DiskMetrics::default()
+        }],
+        network: NetworkMetrics {
+            iface: "cur0".to_string(),
+            ip: Some("10.0.0.2".to_string()),
+            down_bps: 222.0,
+            ..NetworkMetrics::default()
+        },
+        system: SystemMetrics {
+            uptime_s: 999,
+            procs: 77,
+            load_avg: [9.0, 8.0, 7.0],
+            now_unix: 7000,
+            proc_cpu: vec![ProcMetric {
+                name: "curproc".to_string(),
+                ..ProcMetric::default()
+            }],
+            proc_mem: vec![ProcMetric {
+                name: "curmem".to_string(),
+                ..ProcMetric::default()
+            }],
+        },
+    };
+    let cfg = SlowConfig {
+        noncritical_s: 10.0,
+        ..SlowConfig::default()
+    };
+    let (held, last) = hold_noncritical(&prev, cur.clone(), 5000, Some(1000), &cfg);
+    assert_eq!(last, Some(1000));
+    assert_eq!(held.captured_at_ms, 200);
+    assert_eq!(held.cpu.name, "Cur CPU");
+    assert_eq!(held.cpu.load_pct, 90.0);
+    assert_eq!(held.cpu.threads, vec![10.0, 20.0]);
+    assert_eq!(held.cpu.temp_c, Some(80.0));
+    assert_eq!(held.cpu.temp_max_c, Some(85.0));
+    assert_eq!(held.cpu.clock_ghz, Some(4.0));
+    assert_eq!(held.cpu.power_w, Some(70.0));
+    assert_eq!(held.gpu, None);
+    assert_eq!(held.memory.total_bytes, 2000);
+    assert_eq!(held.memory.used_bytes, 1500);
+    assert_eq!(held.memory.avail_bytes, 500);
+    assert_eq!(held.memory.pct, 75.0);
+    assert_eq!(held.memory.swap_total_bytes, 200);
+    assert_eq!(held.memory.swap_used_bytes, 100);
+    assert_eq!(held.memory.swap_pct, 50.0);
+    assert_eq!(held.disks, prev.disks);
+    assert_eq!(held.network, prev.network);
+    assert_eq!(held.system.uptime_s, 100);
+    assert_eq!(held.system.procs, 50);
+    assert_eq!(held.system.load_avg, [1.0, 2.0, 3.0]);
+    assert_eq!(held.system.now_unix, 7000);
+    assert_eq!(held.system.proc_cpu, prev.system.proc_cpu);
+    assert_eq!(held.system.proc_mem, prev.system.proc_mem);
+
+    let (accepted, last) = hold_noncritical(&prev, cur.clone(), 11000, Some(1000), &cfg);
+    assert_eq!(last, Some(11000));
+    assert_eq!(accepted, cur);
+
+    let (fresh, last) = hold_noncritical(&prev, cur.clone(), 100, None, &cfg);
+    assert_eq!(last, Some(100));
+    assert_eq!(fresh, cur);
+
+    let zero = SlowConfig {
+        noncritical_s: 0.0,
+        ..SlowConfig::default()
+    };
+    let (immediate, last) = hold_noncritical(&prev, cur.clone(), 5000, Some(1000), &zero);
+    assert_eq!(last, Some(5000));
+    assert_eq!(immediate, cur);
+}
+
+#[test]
+fn effective_rotate_s_resolution() {
+    let slow = SlowConfig::default();
+    assert_eq!(effective_rotate_s(Some(0), TxMode::Slow, &slow), 0);
+    assert_eq!(effective_rotate_s(Some(5), TxMode::Slow, &slow), 5);
+    assert_eq!(effective_rotate_s(None, TxMode::Slow, &slow), 30);
+    assert_eq!(effective_rotate_s(None, TxMode::Normal, &slow), 0);
 }
