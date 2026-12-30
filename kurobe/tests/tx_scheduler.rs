@@ -1,4 +1,5 @@
 use kurobe::gfx::diff::Rect;
+use kurobe::tx::builder::{blocks_for, blocks_for_unlimited, full_frame_blocks};
 use kurobe::tx::scheduler::{
     Block, Priority, SlowConfig, TxConfig, TxMode, latency_estimate, rect_bytes, split_to_fit,
     take, wire_bytes,
@@ -381,4 +382,156 @@ fn take_unlimited_returns_all_blocks() {
     let (chosen, rest) = take(blocks.clone(), 0);
     assert_eq!(chosen, blocks);
     assert!(rest.is_empty());
+}
+
+#[test]
+fn blocks_for_orders_data_then_bulk_smallest_first() {
+    let data = vec![
+        Rect {
+            x: 5,
+            y: 20,
+            w: 10,
+            h: 2,
+        },
+        Rect {
+            x: 2,
+            y: 3,
+            w: 8,
+            h: 1,
+        },
+    ];
+    let bulk = vec![
+        Rect {
+            x: 0,
+            y: 5,
+            w: 6,
+            h: 2,
+        },
+        Rect {
+            x: 10,
+            y: 1,
+            w: 2,
+            h: 2,
+        },
+        Rect {
+            x: 20,
+            y: 1,
+            w: 4,
+            h: 2,
+        },
+    ];
+    let blocks = blocks_for(&data, &bulk, 1000);
+    assert_eq!(
+        blocks,
+        vec![
+            block(
+                Priority::Data,
+                Rect {
+                    x: 2,
+                    y: 3,
+                    w: 8,
+                    h: 1
+                }
+            ),
+            block(
+                Priority::Data,
+                Rect {
+                    x: 5,
+                    y: 20,
+                    w: 10,
+                    h: 2
+                }
+            ),
+            block(
+                Priority::Bulk,
+                Rect {
+                    x: 10,
+                    y: 1,
+                    w: 2,
+                    h: 2
+                }
+            ),
+            block(
+                Priority::Bulk,
+                Rect {
+                    x: 20,
+                    y: 1,
+                    w: 4,
+                    h: 2
+                }
+            ),
+            block(
+                Priority::Bulk,
+                Rect {
+                    x: 0,
+                    y: 5,
+                    w: 6,
+                    h: 2
+                }
+            ),
+        ]
+    );
+}
+
+#[test]
+fn blocks_for_unlimited_all_data_sorted() {
+    let rects = vec![
+        Rect {
+            x: 5,
+            y: 7,
+            w: 10,
+            h: 2,
+        },
+        Rect {
+            x: 3,
+            y: 1,
+            w: 4,
+            h: 4,
+        },
+    ];
+    let blocks = blocks_for_unlimited(&rects, 100_000);
+    assert_eq!(
+        blocks,
+        vec![
+            block(
+                Priority::Data,
+                Rect {
+                    x: 3,
+                    y: 1,
+                    w: 4,
+                    h: 4
+                }
+            ),
+            block(
+                Priority::Data,
+                Rect {
+                    x: 5,
+                    y: 7,
+                    w: 10,
+                    h: 2
+                }
+            ),
+        ]
+    );
+}
+
+#[test]
+fn full_frame_blocks_default_is_twelve_critical_blocks() {
+    let blocks = full_frame_blocks(320, 480, 12_800);
+    assert_eq!(blocks.len(), 12);
+    let mut pixels = 0u32;
+    for (index, item) in blocks.iter().enumerate() {
+        assert_eq!(item.priority, Priority::Critical);
+        assert_eq!(
+            item.rect,
+            Rect {
+                x: 0,
+                y: index as u32 * 40,
+                w: 320,
+                h: 40
+            }
+        );
+        pixels += item.rect.area();
+    }
+    assert_eq!(pixels, 153_600);
 }
