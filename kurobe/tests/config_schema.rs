@@ -1,7 +1,9 @@
 use std::collections::BTreeMap;
 
-use kurobe::config::load::{load_config_file, validate_config_text};
-use kurobe::config::model::{AlertTint, Config, NightMode, TimeOfDay, TintStyle};
+use kurobe::config::load::{
+    enforce_panel_rotation, load_config_file, validate_config_text, validate_home_page,
+};
+use kurobe::config::model::{AlertTint, Config, DisplaySection, NightMode, TimeOfDay, TintStyle};
 use kurobe::tx::scheduler::{SlowConfig, TxMode};
 
 #[test]
@@ -308,4 +310,79 @@ fn usb_ids_accept_hex_strings_and_integers() {
         ]
     );
     assert_eq!(loaded.config.display.device.vid, 0x1A86);
+}
+
+#[test]
+fn hot_reload_invalid_key_keeps_current_and_removed_key_reverts() {
+    let current = Config {
+        refresh_s: 2.0,
+        ..Config::default()
+    };
+    let loaded = validate_config_text("refresh_s: \"nope\"\n", "c", Some(&current));
+    assert_eq!(loaded.config.refresh_s, 2.0);
+    assert_eq!(
+        loaded.warnings,
+        vec!["config: refresh_s: expected number; keeping 2".to_string()]
+    );
+
+    let loaded = validate_config_text("peek_s: 15\n", "c", Some(&current));
+    assert_eq!(loaded.config.refresh_s, 1.0);
+    assert_eq!(loaded.config.peek_s, 15.0);
+    assert!(loaded.warnings.is_empty());
+}
+
+#[test]
+fn enforce_panel_rotation_only_for_run() {
+    for value in [0u16, 180] {
+        let mut config = Config {
+            display: DisplaySection {
+                rotate: value,
+                ..DisplaySection::default()
+            },
+            ..Config::default()
+        };
+        let warning = enforce_panel_rotation(&mut config);
+        assert_eq!(config.display.rotate, 90);
+        assert_eq!(
+            warning,
+            Some(format!(
+                "config: display.rotate: {value} is not valid for the 320x480 panel; using 90"
+            ))
+        );
+    }
+    for value in [90u16, 270] {
+        let mut config = Config {
+            display: DisplaySection {
+                rotate: value,
+                ..DisplaySection::default()
+            },
+            ..Config::default()
+        };
+        assert_eq!(enforce_panel_rotation(&mut config), None);
+        assert_eq!(config.display.rotate, value);
+    }
+}
+
+#[test]
+fn home_page_validation_clears_unknown_id() {
+    let ids = vec!["overview".to_string(), "cpu".to_string()];
+    let mut config = Config {
+        home_page: Some("nope".to_string()),
+        ..Config::default()
+    };
+    assert_eq!(
+        validate_home_page(&mut config, &ids),
+        Some(
+            "config: home_page 'nope' does not match any enabled page; using first page"
+                .to_string()
+        )
+    );
+    assert_eq!(config.home_page, None);
+
+    let mut config = Config {
+        home_page: Some("cpu".to_string()),
+        ..Config::default()
+    };
+    assert_eq!(validate_home_page(&mut config, &ids), None);
+    assert_eq!(config.home_page, Some("cpu".to_string()));
 }
