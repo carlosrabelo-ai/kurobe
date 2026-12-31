@@ -354,3 +354,9 @@ fn running_flag_mark_clear_and_abnormal_detection() {
     assert!(!was_abnormal(&flag_path));
     clear_running(&flag_path).unwrap();
 }
+
+#[test]
+fn serial_transport_default_bytes_to_read_is_zero() {
+    let (mut mock, _state) = MockTransport::new();
+    assert_eq!(mock.bytes_to_read().unwrap(), 0);
+}

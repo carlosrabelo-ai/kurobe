@@ -27,10 +27,14 @@ pub trait SerialTransport {
     fn flush(&mut self) -> Result<(), SerialError>;
     fn reset_input(&mut self) -> Result<(), SerialError>;
     fn read_timeout(&mut self, timeout: Duration) -> Result<Vec<u8>, SerialError>;
+    fn bytes_to_read(&mut self) -> Result<usize, SerialError> {
+        Ok(0)
+    }
 }
 
 pub struct RealSerialTransport {
     port: Box<dyn serialport::SerialPort>,
+    default_timeout: Duration,
 }
 
 impl RealSerialTransport {
@@ -58,12 +62,13 @@ impl RealSerialTransport {
         clear_buffer: serialport::ClearBuffer,
         assert_dtr: bool,
     ) -> Result<Self, SerialError> {
+        let default_timeout = Duration::from_secs(2);
         let mut port = serialport::new(path.to_string_lossy(), 115_200)
             .data_bits(serialport::DataBits::Eight)
             .parity(serialport::Parity::None)
             .stop_bits(serialport::StopBits::One)
             .flow_control(flow_control)
-            .timeout(Duration::from_secs(2))
+            .timeout(default_timeout)
             .dtr_on_open(assert_dtr)
             .open()
             .map_err(|e| SerialError::Io(e.to_string()))?;
@@ -73,7 +78,10 @@ impl RealSerialTransport {
         }
         port.clear(clear_buffer)
             .map_err(|e| SerialError::Io(e.to_string()))?;
-        Ok(Self { port })
+        Ok(Self {
+            port,
+            default_timeout,
+        })
     }
 }
 
@@ -109,7 +117,7 @@ impl SerialTransport for RealSerialTransport {
             .set_timeout(timeout)
             .map_err(|e| SerialError::Io(e.to_string()))?;
         let mut buf = [0u8; 1024];
-        match self.port.read(&mut buf) {
+        let result = match self.port.read(&mut buf) {
             Ok(n) => Ok(buf[..n].to_vec()),
             Err(e)
                 if e.kind() == std::io::ErrorKind::TimedOut
@@ -118,6 +126,15 @@ impl SerialTransport for RealSerialTransport {
                 Ok(Vec::new())
             }
             Err(e) => Err(SerialError::Io(e.to_string())),
-        }
+        };
+        let _ = self.port.set_timeout(self.default_timeout);
+        result
+    }
+
+    fn bytes_to_read(&mut self) -> Result<usize, SerialError> {
+        self.port
+            .bytes_to_read()
+            .map(|count| count as usize)
+            .map_err(|e| SerialError::Io(e.to_string()))
     }
 }
