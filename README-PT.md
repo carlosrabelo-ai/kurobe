@@ -121,7 +121,7 @@ theme:
 hot_reload: true
 ```
 
-Quando `hot_reload` está ativado, edições em `config.yaml`, `pages.yaml`, `themes/*.yaml` e assets PNG são recarregadas após um debounce de 200 ms. YAML inválido mantém a configuração anterior com avisos em stderr, e arquivos ausentes usam os padrões embutidos. Consulte [docs/CONFIGURATION.md](docs/CONFIGURATION.md) e `docs/THEMING.md` para o esquema completo, definição de páginas, presets e regras de alert tint.
+Quando `hot_reload` está ativado, edições em `config.yaml`, `pages.yaml`, `themes/*.yaml` e assets PNG são recarregadas após um debounce de 200 ms. YAML inválido mantém a configuração anterior com avisos em stderr, e arquivos ausentes usam os padrões embutidos. Consulte [docs/CONFIGURATION.md](docs/CONFIGURATION.md) e [docs/THEMING.md](docs/THEMING.md) para o esquema completo, definição de páginas, presets e regras de alert tint.
 
 ## Estrutura do Projeto
 
