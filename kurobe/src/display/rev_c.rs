@@ -1,19 +1,25 @@
+use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use crate::display::DisplayError;
 use crate::display::transport::{SerialError, SerialTransport};
+use crate::gfx::canvas::Canvas;
+use crate::gfx::diff::Rect;
 use crate::gfx::rgb565::Rgb565Frame;
 use crate::protocol_rev_c::{
     REV_C_DEFAULT_ROM_VERSION, RevCModel, encode_display_bitmap_header, encode_full_image_payload,
     encode_hello, encode_options, encode_pre_update_bitmap, encode_query_status, encode_restart,
     encode_screen_off, encode_set_brightness, encode_start_display_bitmap, encode_stop_media,
-    encode_stop_video, encode_update_band, parse_hello_response,
+    encode_stop_video, encode_update_rects, parse_hello_response,
 };
 use crate::tx::transmitter::{TransmitError, TxStats};
 
 const LOGICAL_W: usize = 480;
 const LOGICAL_H: usize = 320;
-const UPDATE_BAND_MAX_ROWS: usize = 32;
+const DIFF_TILE_PX: usize = 8;
+const DIFF_MERGE_GAP_PX: usize = 16;
+const MAX_PARTIAL_BATCHES: usize = 24;
+const MAX_SILENT_STATUS: u8 = 3;
 const WRITE_STALL_TIMEOUT: Duration = Duration::from_secs(2);
 
 fn rgb565_to_bgra(pixel: u16) -> [u8; 4] {
@@ -41,48 +47,49 @@ fn sample_logical_pixel(frame: &Rgb565Frame, sx: usize, sy: usize, source_rotate
     frame.pixels[clamped_y * w + clamped_x]
 }
 
-fn lerp_channel(c00: u8, c10: u8, c01: u8, c11: u8, tx: f64, ty: f64) -> u8 {
-    let top = f64::from(c00) * (1.0 - tx) + f64::from(c10) * tx;
-    let bottom = f64::from(c01) * (1.0 - tx) + f64::from(c11) * tx;
-    (top * (1.0 - ty) + bottom * ty).round().clamp(0.0, 255.0) as u8
+fn scale_bgra_nearest(src: &[[u8; 4]], src_w: usize, src_h: usize, model: RevCModel) -> Vec<u8> {
+    let panel_w = usize::from(model.width());
+    let panel_h = usize::from(model.height());
+    let bg = src.first().copied().unwrap_or([0, 0, 0, 255]);
+    let mut out = Vec::with_capacity(panel_w * panel_h * 4);
+    for _ in 0..(panel_w * panel_h) {
+        out.extend_from_slice(&bg);
+    }
+
+    if src.is_empty() || src_w == 0 || src_h == 0 {
+        return out;
+    }
+
+    let scale_x = panel_w as f64 / src_w as f64;
+    let scale_y = panel_h as f64 / src_h as f64;
+    let scale = scale_x.min(scale_y);
+    let dst_w = ((src_w as f64 * scale).round() as usize).clamp(1, panel_w);
+    let dst_h = ((src_h as f64 * scale).round() as usize).clamp(1, panel_h);
+    let ox = (panel_w - dst_w) / 2;
+    let oy = (panel_h - dst_h) / 2;
+
+    for dy in 0..dst_h {
+        let sy = (dy * src_h) / dst_h;
+        let py = oy + dy;
+        for dx in 0..dst_w {
+            let sx = (dx * src_w) / dst_w;
+            let px = ox + dx;
+            let bgra = src[sy * src_w + sx];
+            let index = (py * panel_w + px) * 4;
+            out[index..index + 4].copy_from_slice(&bgra);
+        }
+    }
+    out
 }
 
-fn sample_logical_bilinear(
-    logical: &[[u8; 4]],
-    dst_x: usize,
-    dst_y: usize,
-    dst_w: usize,
-    dst_h: usize,
-) -> [u8; 4] {
-    if dst_w == LOGICAL_W && dst_h == LOGICAL_H {
-        return logical[dst_y * LOGICAL_W + dst_x];
+pub fn canvas_to_rev_c_bgra(canvas: &Canvas, model: RevCModel) -> Vec<u8> {
+    let src_w = canvas.width() as usize;
+    let src_h = canvas.height() as usize;
+    let mut src = Vec::with_capacity(src_w * src_h);
+    for pixel in canvas.pixels() {
+        src.push([pixel.b, pixel.g, pixel.r, 255]);
     }
-    let sx = if dst_w > 1 {
-        dst_x as f64 * (LOGICAL_W - 1) as f64 / (dst_w - 1) as f64
-    } else {
-        0.0
-    };
-    let sy = if dst_h > 1 {
-        dst_y as f64 * (LOGICAL_H - 1) as f64 / (dst_h - 1) as f64
-    } else {
-        0.0
-    };
-    let x0 = sx.floor() as usize;
-    let y0 = sy.floor() as usize;
-    let x1 = (x0 + 1).min(LOGICAL_W - 1);
-    let y1 = (y0 + 1).min(LOGICAL_H - 1);
-    let tx = sx - x0 as f64;
-    let ty = sy - y0 as f64;
-    let p00 = logical[y0 * LOGICAL_W + x0];
-    let p10 = logical[y0 * LOGICAL_W + x1];
-    let p01 = logical[y1 * LOGICAL_W + x0];
-    let p11 = logical[y1 * LOGICAL_W + x1];
-    [
-        lerp_channel(p00[0], p10[0], p01[0], p11[0], tx, ty),
-        lerp_channel(p00[1], p10[1], p01[1], p11[1], tx, ty),
-        lerp_channel(p00[2], p10[2], p01[2], p11[2], tx, ty),
-        255,
-    ]
+    scale_bgra_nearest(&src, src_w, src_h, model)
 }
 
 pub fn rgb565_portrait_to_rev_c_bgra(
@@ -90,22 +97,9 @@ pub fn rgb565_portrait_to_rev_c_bgra(
     model: RevCModel,
     source_rotate: u16,
 ) -> Vec<u8> {
-    let panel_w = usize::from(model.width());
-    let panel_h = usize::from(model.height());
-    let bg = if frame.pixels.is_empty() {
-        [0, 0, 0, 255]
-    } else {
-        rgb565_to_bgra(sample_logical_pixel(frame, 0, 0, source_rotate))
-    };
-    let mut out = Vec::with_capacity(panel_w * panel_h * 4);
-    for _ in 0..(panel_w * panel_h) {
-        out.extend_from_slice(&bg);
-    }
-
     if frame.pixels.is_empty() {
-        return out;
+        return scale_bgra_nearest(&[], 0, 0, model);
     }
-
     let mut logical = Vec::with_capacity(LOGICAL_W * LOGICAL_H);
     for sy in 0..LOGICAL_H {
         for sx in 0..LOGICAL_W {
@@ -117,25 +111,129 @@ pub fn rgb565_portrait_to_rev_c_bgra(
             )));
         }
     }
+    scale_bgra_nearest(&logical, LOGICAL_W, LOGICAL_H, model)
+}
 
-    let scale_x = panel_w as f64 / LOGICAL_W as f64;
-    let scale_y = panel_h as f64 / LOGICAL_H as f64;
-    let scale = scale_x.min(scale_y);
-    let dst_w = ((LOGICAL_W as f64 * scale).round() as usize).clamp(1, panel_w);
-    let dst_h = ((LOGICAL_H as f64 * scale).round() as usize).clamp(1, panel_h);
-    let ox = (panel_w - dst_w) / 2;
-    let oy = (panel_h - dst_h) / 2;
-
-    for dy in 0..dst_h {
-        let py = oy + dy;
-        for dx in 0..dst_w {
-            let px = ox + dx;
-            let bgra = sample_logical_bilinear(&logical, dx, dy, dst_w, dst_h);
-            let index = (py * panel_w + px) * 4;
-            out[index..index + 4].copy_from_slice(&bgra);
+fn trim_bgra_rect(
+    prev: &[u8],
+    cur: &[u8],
+    panel_w: usize,
+    rect: (usize, usize, usize, usize),
+) -> Option<Rect> {
+    let (x0, y0, x1, y1) = rect;
+    let mut min_x = usize::MAX;
+    let mut min_y = usize::MAX;
+    let mut max_x = 0usize;
+    let mut max_y = 0usize;
+    let mut found = false;
+    for y in y0..y1 {
+        let row_base = y * panel_w * 4;
+        for x in x0..x1 {
+            let idx = row_base + x * 4;
+            if prev[idx..idx + 4] != cur[idx..idx + 4] {
+                found = true;
+                min_x = min_x.min(x);
+                min_y = min_y.min(y);
+                max_x = max_x.max(x);
+                max_y = max_y.max(y);
+            }
         }
     }
-    out
+    if !found {
+        return None;
+    }
+    Some(Rect {
+        x: min_x as u32,
+        y: min_y as u32,
+        w: (max_x - min_x + 1) as u32,
+        h: (max_y - min_y + 1) as u32,
+    })
+}
+
+pub fn diff_bgra_rects(
+    prev: &[u8],
+    cur: &[u8],
+    panel_w: usize,
+    panel_h: usize,
+    tile_px: usize,
+    merge_gap_px: usize,
+) -> Vec<Rect> {
+    let expected = panel_w * panel_h * 4;
+    if prev.len() != expected || cur.len() != expected || panel_w == 0 || panel_h == 0 {
+        return Vec::new();
+    }
+    let tile = tile_px.max(1);
+    let cols = panel_w.div_ceil(tile);
+    let rows = panel_h.div_ceil(tile);
+    let gap_tiles = merge_gap_px / tile;
+    let mut open: HashMap<(usize, usize), (usize, usize)> = HashMap::new();
+    let mut raw_rects: Vec<(usize, usize, usize, usize)> = Vec::new();
+
+    for ty in 0..rows {
+        let y0 = ty * tile;
+        let y1 = (y0 + tile).min(panel_h);
+        let mut dirty_cols = Vec::new();
+        for tx in 0..cols {
+            let x0 = tx * tile;
+            let x1 = (x0 + tile).min(panel_w);
+            let mut changed = false;
+            for y in y0..y1 {
+                let start = (y * panel_w + x0) * 4;
+                let end = (y * panel_w + x1) * 4;
+                if prev[start..end] != cur[start..end] {
+                    changed = true;
+                    break;
+                }
+            }
+            if changed {
+                dirty_cols.push(tx);
+            }
+        }
+
+        let mut spans: Vec<(usize, usize)> = Vec::new();
+        if let Some(&first) = dirty_cols.first() {
+            let mut span_start = first;
+            let mut span_end = first;
+            for &col in &dirty_cols[1..] {
+                if col - span_end - 1 <= gap_tiles {
+                    span_end = col;
+                } else {
+                    let px0 = span_start * tile;
+                    let px1 = ((span_end + 1) * tile).min(panel_w);
+                    spans.push((px0, px1));
+                    span_start = col;
+                    span_end = col;
+                }
+            }
+            let px0 = span_start * tile;
+            let px1 = ((span_end + 1) * tile).min(panel_w);
+            spans.push((px0, px1));
+        }
+
+        let mut next_open: HashMap<(usize, usize), (usize, usize)> = HashMap::new();
+        for span in spans {
+            if let Some((oy0, _)) = open.remove(&span) {
+                next_open.insert(span, (oy0, y1));
+            } else {
+                next_open.insert(span, (y0, y1));
+            }
+        }
+        for ((ox0, ox1), (oy0, oy1)) in open.drain() {
+            raw_rects.push((ox0, oy0, ox1, oy1));
+        }
+        open = next_open;
+    }
+
+    for ((ox0, ox1), (oy0, oy1)) in open.drain() {
+        raw_rects.push((ox0, oy0, ox1, oy1));
+    }
+
+    let mut trimmed: Vec<Rect> = raw_rects
+        .into_iter()
+        .filter_map(|rect| trim_bgra_rect(prev, cur, panel_w, rect))
+        .collect();
+    trimmed.sort_by_key(|rect| (rect.y, rect.x));
+    trimmed
 }
 
 pub struct RevCDisplay<T: SerialTransport> {
@@ -145,6 +243,9 @@ pub struct RevCDisplay<T: SerialTransport> {
     source_rotate: u16,
     delays: bool,
     connected: bool,
+    panel_on: bool,
+    brightness_percent: Option<u8>,
+    consecutive_silent_status: u8,
     prev_bgra: Option<Vec<u8>>,
     desired_bgra: Option<Vec<u8>>,
     desired_critical: bool,
@@ -167,6 +268,9 @@ impl<T: SerialTransport> RevCDisplay<T> {
             source_rotate,
             delays,
             connected: false,
+            panel_on: false,
+            brightness_percent: None,
+            consecutive_silent_status: 0,
             prev_bgra: None,
             desired_bgra: None,
             desired_critical: false,
@@ -212,10 +316,12 @@ impl<T: SerialTransport> RevCDisplay<T> {
 
         display.write_all(&encode_stop_video())?;
         display.write_all(&encode_stop_media())?;
-        display.drain_read(Duration::from_millis(300));
+        let _ = display.wait_for_status(Duration::from_millis(300));
         display.write_all(&encode_set_brightness(brightness_percent))?;
         display.write_all(&encode_options(false))?;
         display.connected = true;
+        display.panel_on = true;
+        display.brightness_percent = Some(brightness_percent);
         Ok(display)
     }
 
@@ -237,6 +343,12 @@ impl<T: SerialTransport> RevCDisplay<T> {
         self.desired_critical = self.desired_critical || critical;
     }
 
+    pub fn submit_canvas(&mut self, canvas: &Canvas, critical: bool) {
+        let bgra = canvas_to_rev_c_bgra(canvas, self.model);
+        self.desired_bgra = Some(bgra);
+        self.desired_critical = self.desired_critical || critical;
+    }
+
     pub fn invalidate(&mut self) {
         self.prev_bgra = None;
     }
@@ -251,58 +363,68 @@ impl<T: SerialTransport> RevCDisplay<T> {
         let full = self.desired_critical || self.prev_bgra.is_none();
         let panel_w = usize::from(self.model.width());
         let panel_h = usize::from(self.model.height());
-        let row_bytes = panel_w * 4;
+        let full_frame_wire_estimate = panel_w * panel_h * 4 + 1_000;
 
         let result = if full {
             self.send_full_bgra(&bgra)
         } else {
             let prev = self.prev_bgra.as_ref().expect("checked above");
-            let mut y_min: Option<usize> = None;
-            let mut y_max: usize = 0;
-            for y in 0..panel_h {
-                let start = y * row_bytes;
-                let end = start + row_bytes;
-                if prev[start..end] != bgra[start..end] {
-                    if y_min.is_none() {
-                        y_min = Some(y);
-                    }
-                    y_max = y;
-                }
-            }
-            let Some(start_y) = y_min else {
+            let rects = diff_bgra_rects(prev, &bgra, panel_w, panel_h, DIFF_TILE_PX, DIFF_MERGE_GAP_PX);
+            if rects.is_empty() {
                 self.desired_bgra = Some(bgra);
                 return Ok(TxStats::default());
-            };
-            let mut sent_wire_bytes = 0usize;
-            let mut rects = 0u32;
-            let mut y = start_y;
-            let mut write_result = Ok(());
-            while y <= y_max {
-                let band_h = (y_max - y + 1).min(UPDATE_BAND_MAX_ROWS);
-                let (header, data) = encode_update_band(
-                    self.model,
-                    self.rom_version,
-                    y as u16,
-                    band_h as u16,
-                    &bgra,
-                    self.update_count,
-                );
-                self.update_count = self.update_count.wrapping_add(1);
-                let query = encode_query_status();
-                sent_wire_bytes += header.len() + data.len() + query.len();
-                rects += 1;
-                if let Err(error) = self
-                    .write_all(&header)
-                    .and_then(|()| self.write_all(&data))
-                    .and_then(|()| self.write_all(&query))
-                {
-                    write_result = Err(error);
-                    break;
-                }
-                self.drain_read(Duration::from_millis(200));
-                y += band_h;
             }
-            write_result.map(|()| (sent_wire_bytes, rects))
+            let batches = encode_update_rects(
+                self.model,
+                self.rom_version,
+                &rects,
+                &bgra,
+                self.update_count,
+            );
+            let total_wire: usize = batches
+                .iter()
+                .map(|(header, data)| header.len() + data.len() + 250)
+                .sum();
+            if batches.len() > MAX_PARTIAL_BATCHES || total_wire * 5 > full_frame_wire_estimate * 2
+            {
+                self.send_full_bgra(&bgra)
+            } else {
+                let mut sent_wire_bytes = 0usize;
+                let rects_count = batches.len() as u32;
+                let mut write_result = Ok(());
+                for (header, data) in batches {
+                    self.update_count = self.update_count.wrapping_add(1);
+                    let query = encode_query_status();
+                    sent_wire_bytes += header.len() + data.len() + query.len();
+                    if let Err(error) = self
+                        .write_all(&header)
+                        .and_then(|()| self.write_all(&data))
+                        .and_then(|()| self.write_all(&query))
+                    {
+                        write_result = Err(error);
+                        break;
+                    }
+                    let got_reply = self.wait_for_status(Duration::from_millis(400));
+                    if self.delays {
+                        if got_reply {
+                            self.consecutive_silent_status = 0;
+                        } else {
+                            self.consecutive_silent_status =
+                                self.consecutive_silent_status.saturating_add(1);
+                            if self.consecutive_silent_status >= MAX_SILENT_STATUS {
+                                self.connected = false;
+                                self.prev_bgra = None;
+                                write_result = Err(DisplayError::LinkLost(
+                                    "rev-c display stopped responding to status queries"
+                                        .to_string(),
+                                ));
+                                break;
+                            }
+                        }
+                    }
+                }
+                write_result.map(|()| (sent_wire_bytes, rects_count))
+            }
         };
 
         match result {
@@ -337,9 +459,11 @@ impl<T: SerialTransport> RevCDisplay<T> {
         self.write_all(&start)?;
         self.write_all(&header)?;
         self.write_all(&payload)?;
-        self.drain_read(Duration::from_millis(500));
+        let _ = self.wait_for_status(Duration::from_millis(800));
         self.write_all(&query)?;
-        self.drain_read(Duration::from_millis(300));
+        if self.wait_for_status(Duration::from_millis(400)) {
+            self.consecutive_silent_status = 0;
+        }
         let wire = pre.len() + start.len() + header.len() + payload.len() + query.len();
         Ok((wire, 1))
     }
@@ -348,28 +472,45 @@ impl<T: SerialTransport> RevCDisplay<T> {
         if !self.connected {
             return Err(DisplayError::NotConnected);
         }
-        self.write_all(&encode_set_brightness(percent))
+        if self.brightness_percent == Some(percent) {
+            return Ok(());
+        }
+        self.write_all(&encode_set_brightness(percent))?;
+        self.brightness_percent = Some(percent);
+        Ok(())
     }
 
     pub fn screen_off(&mut self) -> Result<(), DisplayError> {
         if !self.connected {
             return Err(DisplayError::NotConnected);
         }
+        if !self.panel_on {
+            return Ok(());
+        }
         self.write_all(&encode_stop_video())?;
         self.write_all(&encode_stop_media())?;
-        self.drain_read(Duration::from_millis(200));
-        self.write_all(&encode_screen_off())
+        let _ = self.wait_for_status(Duration::from_millis(250));
+        self.write_all(&encode_screen_off())?;
+        self.panel_on = false;
+        Ok(())
     }
 
     pub fn screen_on(&mut self, brightness_percent: u8) -> Result<(), DisplayError> {
         if !self.connected {
             return Err(DisplayError::NotConnected);
         }
+        if self.panel_on {
+            return self.set_brightness(brightness_percent);
+        }
         self.write_all(&encode_stop_video())?;
         self.write_all(&encode_stop_media())?;
-        self.drain_read(Duration::from_millis(300));
+        let _ = self.wait_for_status(Duration::from_millis(300));
         self.write_all(&encode_set_brightness(brightness_percent))?;
-        self.write_all(&encode_options(false))
+        self.write_all(&encode_options(false))?;
+        self.panel_on = true;
+        self.brightness_percent = Some(brightness_percent);
+        self.prev_bgra = None;
+        Ok(())
     }
 
     pub fn clear(&mut self) -> Result<(), DisplayError> {
@@ -389,30 +530,38 @@ impl<T: SerialTransport> RevCDisplay<T> {
         }
         let result = self.write_all(&encode_restart());
         self.connected = false;
+        self.panel_on = false;
         self.prev_bgra = None;
         result
     }
 
-    fn drain_read(&mut self, timeout: Duration) {
-        let mut total = 0usize;
+    fn wait_for_status(&mut self, timeout: Duration) -> bool {
         let first = self.transport.read_timeout(timeout).unwrap_or_default();
         if first.is_empty() {
-            return;
+            return false;
         }
-        total += first.len();
-        for _ in 1..16 {
+        if !self.delays {
+            return true;
+        }
+        let mut total = first.len();
+        for _ in 0..8 {
             if total >= 16_384 {
+                break;
+            }
+            let pending = self.transport.bytes_to_read().unwrap_or(0);
+            if pending == 0 {
                 break;
             }
             let next = self
                 .transport
-                .read_timeout(Duration::from_millis(50))
+                .read_timeout(Duration::from_millis(10))
                 .unwrap_or_default();
             if next.is_empty() {
                 break;
             }
             total += next.len();
         }
+        true
     }
 
     fn write_all(&mut self, data: &[u8]) -> Result<(), DisplayError> {

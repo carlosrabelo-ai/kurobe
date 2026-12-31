@@ -4,7 +4,9 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use kurobe::display::device::{PortInfo, discover_rev_c_ports};
-use kurobe::display::rev_c::{RevCDisplay, rgb565_portrait_to_rev_c_bgra};
+use kurobe::display::rev_c::{
+    RevCDisplay, canvas_to_rev_c_bgra, diff_bgra_rects, rgb565_portrait_to_rev_c_bgra,
+};
 use kurobe::display::transport::{SerialError, SerialTransport};
 use kurobe::gfx::canvas::{Canvas, Rgba};
 use kurobe::gfx::diff::Rect;
@@ -360,4 +362,121 @@ fn rgb565_portrait_to_rev_c_bgra_unrotates_and_centers() {
         &bgra5_margin[(240 * 800 + 40) * 4..(240 * 800 + 40) * 4 + 4],
         &[0, 0, 0, 255]
     );
+}
+
+#[test]
+fn rev_c_diff_bgra_rects_detects_disjoint_2d_regions() {
+    let w = 80;
+    let h = 40;
+    let prev = vec![0u8; w * h * 4];
+    let mut cur = prev.clone();
+    // Two disjoint changed pixels separated beyond merge_gap (16 px)
+    let p1 = (4 * w + 6) * 4;
+    cur[p1..p1 + 4].copy_from_slice(&[10, 20, 255, 255]);
+    let p2 = (30 * w + 60) * 4;
+    cur[p2..p2 + 4].copy_from_slice(&[200, 100, 50, 255]);
+
+    let rects = diff_bgra_rects(&prev, &cur, w, h, 8, 16);
+    assert_eq!(
+        rects,
+        vec![
+            Rect {
+                x: 6,
+                y: 4,
+                w: 1,
+                h: 1
+            },
+            Rect {
+                x: 60,
+                y: 30,
+                w: 1,
+                h: 1
+            },
+        ]
+    );
+    assert!(diff_bgra_rects(&prev, &prev, w, h, 8, 16).is_empty());
+}
+
+#[test]
+fn rev_c_canvas_scaling_is_pixel_crisp_and_preserves_full_color() {
+    let mut canvas = Canvas::new(480, 320, Rgba::rgb(10, 20, 30)).unwrap();
+    // Non-RGB565-aligned colour (low bits set) must survive intact on Rev C.
+    let exact = Rgba::rgb(123, 211, 45);
+    canvas.put_pixel(10, 10, exact);
+    let bgra = canvas_to_rev_c_bgra(&canvas, RevCModel::Inch21);
+    assert_eq!(bgra.len(), 480 * 480 * 4);
+    let idx = ((10 + 80) * 480 + 10) * 4;
+    assert_eq!(&bgra[idx..idx + 4], &[exact.b, exact.g, exact.r, 255]);
+    // Neighbouring pixel must stay exact background (no bilinear bleed).
+    let n_idx = ((10 + 80) * 480 + 11) * 4;
+    assert_eq!(&bgra[n_idx..n_idx + 4], &[30, 20, 10, 255]);
+}
+
+#[test]
+fn rev_c_redundant_screen_on_and_brightness_are_noops() {
+    let state = Rc::new(RefCell::new(MockState {
+        writes: Vec::new(),
+        hello_reply: b"chs_5inch.dev1_rom1.88\0".to_vec(),
+    }));
+    let transport = MockTransport {
+        state: Rc::clone(&state),
+    };
+    let mut display =
+        RevCDisplay::connect(transport, RevCModel::Inch5, None, 75, 90, false).unwrap();
+    state.borrow_mut().writes.clear();
+
+    // Already on at 75%: no wire traffic.
+    display.set_brightness(75).unwrap();
+    display.screen_on(75).unwrap();
+    assert!(state.borrow().writes.is_empty());
+
+    // Changing brightness while on emits only one SET_BRIGHTNESS packet.
+    display.set_brightness(40).unwrap();
+    assert_eq!(state.borrow().writes.len(), 1);
+    assert_eq!(state.borrow().writes[0], encode_set_brightness(40));
+
+    // screen_off then redundant screen_off only transmits once.
+    state.borrow_mut().writes.clear();
+    display.screen_off().unwrap();
+    display.screen_off().unwrap();
+    assert_eq!(state.borrow().writes.len(), 3);
+    assert_eq!(state.borrow().writes[0], encode_stop_video());
+    assert_eq!(state.borrow().writes[1], encode_stop_media());
+    assert_eq!(state.borrow().writes[2], encode_screen_off());
+
+    // Waking back up re-initializes and updates brightness.
+    state.borrow_mut().writes.clear();
+    display.screen_on(80).unwrap();
+    assert_eq!(state.borrow().writes.len(), 4);
+    assert_eq!(state.borrow().writes[2], encode_set_brightness(80));
+    assert_eq!(state.borrow().writes[3], encode_options(false));
+}
+
+#[test]
+fn rev_c_large_diff_promotes_to_full_frame() {
+    let state = Rc::new(RefCell::new(MockState {
+        writes: Vec::new(),
+        hello_reply: b"chs_5inch.dev1_rom1.88\0".to_vec(),
+    }));
+    let transport = MockTransport {
+        state: Rc::clone(&state),
+    };
+    let mut display =
+        RevCDisplay::connect(transport, RevCModel::Inch5, None, 100, 90, false).unwrap();
+
+    let black = Canvas::new(480, 320, Rgba::rgb(0, 0, 0)).unwrap();
+    display.submit_canvas(&black, false);
+    assert_eq!(display.run_cycle().unwrap().critical, 1);
+
+    state.borrow_mut().writes.clear();
+    // Flip entire canvas -> must promote to 0xC8 full frame instead of many 0xCC bands.
+    let white = Canvas::new(480, 320, Rgba::rgb(255, 255, 255)).unwrap();
+    display.submit_canvas(&white, false);
+    let stats = display.run_cycle().unwrap();
+    assert_eq!(stats.rects, 1);
+    let writes = &state.borrow().writes;
+    assert_eq!(writes[0], encode_pre_update_bitmap());
+    assert_eq!(writes[1], encode_start_display_bitmap());
+    assert_eq!(writes[2], encode_display_bitmap_header(RevCModel::Inch5));
+    assert_eq!(writes[writes.len() - 1], encode_query_status());
 }
