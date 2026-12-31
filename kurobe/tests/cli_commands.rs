@@ -405,3 +405,217 @@ fn demo_run_demo_library_writes_frames_and_respects_stop() {
     assert!(stop_out.join("frame-000001-overview.png").exists());
     assert!(stop_out.join("frame-000002-cpu.png").exists());
 }
+
+#[test]
+fn demo_cli_writes_limited_frames() {
+    let directory = tempfile::tempdir().unwrap();
+    let config_dir = directory.path().join("config");
+    let out_dir = directory.path().join("out");
+    fs::create_dir_all(&config_dir).unwrap();
+    let output = run_cli(&[
+        "--config-dir",
+        config_dir.to_str().unwrap(),
+        "demo",
+        "--frames",
+        "3",
+        "--interval-ms",
+        "10",
+        "--out",
+        out_dir.to_str().unwrap(),
+        "--rotate",
+        "0",
+    ]);
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(lines.len(), 3);
+    let expected = [
+        (1, "overview", "frame-000001-overview.png"),
+        (2, "cpu", "frame-000002-cpu.png"),
+        (3, "gpu", "frame-000003-gpu.png"),
+    ];
+    let mut blobs = Vec::new();
+    for (line, (number, page_id, filename)) in lines.iter().zip(expected.iter()) {
+        let path = out_dir.join(filename);
+        assert_eq!(
+            *line,
+            format!("frame {number} page={page_id} file={}", path.display())
+        );
+        let decoded = read_png(&path).unwrap();
+        assert_eq!(decoded.width(), 480);
+        assert_eq!(decoded.height(), 320);
+        blobs.push(fs::read(&path).unwrap());
+    }
+    assert_ne!(blobs[0], blobs[1]);
+    assert_ne!(blobs[1], blobs[2]);
+    assert_ne!(blobs[0], blobs[2]);
+}
+
+#[test]
+fn demo_cli_defaults_rotate_90_gives_portrait() {
+    let directory = tempfile::tempdir().unwrap();
+    let config_dir = directory.path().join("config");
+    let out_dir = directory.path().join("out");
+    fs::create_dir_all(&config_dir).unwrap();
+    let output = run_cli(&[
+        "--config-dir",
+        config_dir.to_str().unwrap(),
+        "demo",
+        "--frames",
+        "1",
+        "--interval-ms",
+        "10",
+        "--out",
+        out_dir.to_str().unwrap(),
+    ]);
+    assert!(
+        output.status.success(),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let decoded = read_png(&out_dir.join("frame-000001-overview.png")).unwrap();
+    assert_eq!(decoded.width(), 320);
+    assert_eq!(decoded.height(), 480);
+}
+
+#[cfg(unix)]
+#[test]
+fn demo_cli_interrupt_exits_zero() {
+    let directory = tempfile::tempdir().unwrap();
+    let config_dir = directory.path().join("config");
+    let out_dir = directory.path().join("out");
+    fs::create_dir_all(&config_dir).unwrap();
+    let child = Command::new(binary())
+        .arg("--config-dir")
+        .arg(&config_dir)
+        .arg("demo")
+        .arg("--frames")
+        .arg("0")
+        .arg("--interval-ms")
+        .arg("20")
+        .arg("--out")
+        .arg(&out_dir)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn kurobe demo");
+    let mut guard = DaemonGuard { child: Some(child) };
+
+    let ready_deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        let has_frame = fs::read_dir(&out_dir).ok().is_some_and(|entries| {
+            entries.flatten().any(|entry| {
+                let name = entry.file_name();
+                let text = name.to_string_lossy();
+                text.starts_with("frame-") && text.ends_with(".png")
+            })
+        });
+        if has_frame {
+            break;
+        }
+        if Instant::now() >= ready_deadline {
+            panic!("demo did not produce a frame within 3 s");
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+
+    let mut child = guard.child.take().expect("demo child running");
+    let pid = child.id().to_string();
+    let status = Command::new("kill")
+        .args(["-INT", &pid])
+        .status()
+        .expect("send SIGINT");
+    assert!(status.success(), "kill -INT failed with {status}");
+
+    let exit_deadline = Instant::now() + Duration::from_secs(5);
+    let exit_status = loop {
+        if let Some(status) = child.try_wait().expect("poll demo exit") {
+            break status;
+        }
+        if Instant::now() >= exit_deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("demo did not exit within 5 s after SIGINT");
+        }
+        thread::sleep(Duration::from_millis(25));
+    };
+    assert_eq!(exit_status.code(), Some(0));
+}
+
+#[test]
+fn demo_cli_invalid_rotation_and_interval_exit_2() {
+    let output = run_cli(&["demo", "--rotate", "45"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        "kurobe: invalid rotation: 45 (expected 0, 90, 180, or 270)\n"
+    );
+
+    for ms in ["5", "60001"] {
+        let output = run_cli(&["demo", "--interval-ms", ms]);
+        assert_eq!(output.status.code(), Some(2), "ms={ms}");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stderr),
+            format!("kurobe: invalid interval: {ms} (expected 10-60000)\n")
+        );
+    }
+}
+
+#[test]
+fn demo_cli_unknown_theme_warns_and_succeeds() {
+    let directory = tempfile::tempdir().unwrap();
+    let config_dir = directory.path().join("config");
+    let out_dir = directory.path().join("out");
+    fs::create_dir_all(&config_dir).unwrap();
+    let output = run_cli(&[
+        "--config-dir",
+        config_dir.to_str().unwrap(),
+        "demo",
+        "--theme",
+        "missing",
+        "--frames",
+        "1",
+        "--interval-ms",
+        "10",
+        "--out",
+        out_dir.to_str().unwrap(),
+    ]);
+    assert!(output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("kurobe: config: theme.preset: 'missing' not found; using default"),
+        "stderr was: {stderr}"
+    );
+    assert!(out_dir.join("frame-000001-overview.png").exists());
+}
+
+#[test]
+fn demo_cli_output_error_exits_1() {
+    let directory = tempfile::tempdir().unwrap();
+    let config_dir = directory.path().join("config");
+    let out_file = directory.path().join("not-a-dir");
+    fs::create_dir_all(&config_dir).unwrap();
+    fs::write(&out_file, "x").unwrap();
+    let output = run_cli(&[
+        "--config-dir",
+        config_dir.to_str().unwrap(),
+        "demo",
+        "--frames",
+        "1",
+        "--interval-ms",
+        "10",
+        "--out",
+        out_file.to_str().unwrap(),
+    ]);
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let expected = format!(
+        "kurobe: failed to create output directory {}: ",
+        out_file.display()
+    );
+    assert!(stderr.contains(&expected), "stderr was: {stderr}");
+}

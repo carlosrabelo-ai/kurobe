@@ -2,6 +2,8 @@ use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use clap::{Args, Parser, Subcommand};
@@ -9,12 +11,14 @@ use clap::{Args, Parser, Subcommand};
 use crate::config::load::load_config_file;
 use crate::config::model::Config;
 use crate::config::pages::load_pages_file;
+use crate::demo::{DemoOptions, run_demo, validate_demo_interval, validate_demo_rotate};
 use crate::gfx::canvas::GfxError;
 use crate::gfx::png::write_png;
 use crate::gfx::rotate::Rotation;
 use crate::render::alert::AlertTinter;
 use crate::render::pages::{ImageCache, render_page};
 use crate::render::theme::load_theme;
+use crate::runtime::away::install_shutdown_handler;
 use crate::runtime::control::{
     ControlEndpoint, parse_control_addr, prefix_windows_request, resolve_control_endpoint,
 };
@@ -355,10 +359,7 @@ pub fn run(cli: &Cli) -> i32 {
             cli.verbose,
         ),
         Command::Preview(args) => run_preview(cli, args),
-        Command::Demo(_) => {
-            eprintln!("kurobe: demo command is not yet wired");
-            1
-        }
+        Command::Demo(args) => run_demo_cli(cli, args),
         Command::Brightness(args) => {
             let value = &args.percent;
             let parsed = if !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()) {
@@ -380,6 +381,55 @@ pub fn run(cli: &Cli) -> i32 {
             dispatch_control(cli, &format!("page {}", args.name))
         }
         Command::Off => dispatch_control(cli, "off"),
+    }
+}
+
+fn run_demo_cli(cli: &Cli, args: &DemoArgs) -> i32 {
+    if let Err(message) = validate_demo_interval(args.interval_ms) {
+        eprintln!("kurobe: {message}");
+        return 2;
+    }
+    if let Some(degrees) = args.rotate
+        && let Err(message) = validate_demo_rotate(degrees)
+    {
+        eprintln!("kurobe: {message}");
+        return 2;
+    }
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_signal = Arc::clone(&stop);
+    if let Err(error) = install_shutdown_handler(move |_| {
+        stop_signal.store(true, Ordering::Relaxed);
+    }) {
+        eprintln!("kurobe: {error}");
+        return 1;
+    }
+    let options = DemoOptions {
+        config_dir: resolve_config_dir(cli),
+        out_dir: args.out.clone(),
+        frames: args.frames,
+        interval_ms: args.interval_ms,
+        rotate: args.rotate,
+        theme: args.theme.clone(),
+    };
+    let result = run_demo(
+        &options,
+        &|| stop.load(Ordering::Relaxed),
+        &mut |warning| eprintln!("kurobe: {warning}"),
+        &mut |frame| {
+            println!(
+                "frame {} page={} file={}",
+                frame.number,
+                frame.page_id,
+                frame.path.display()
+            );
+        },
+    );
+    match result {
+        Ok(()) => 0,
+        Err(message) => {
+            eprintln!("kurobe: {message}");
+            1
+        }
     }
 }
 
