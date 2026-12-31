@@ -20,8 +20,11 @@ use crate::config::load::load_config_file;
 use crate::config::model::{Config, DeviceSection};
 use crate::config::pages::load_pages_file;
 use crate::config::validate::{enforce_panel_rotation, validate_home_page};
-use crate::display::device::{DeviceSelector, enumerate_system_ports, select_port};
+use crate::display::device::{
+    DeviceSelector, discover_rev_c_ports, enumerate_system_ports, select_port,
+};
 use crate::display::recovery::{clear_running, mark_running, running_flag_path, was_abnormal};
+use crate::display::rev_c::RevCDisplay;
 use crate::display::transport::RealSerialTransport;
 use crate::display::{Display, DisplayConfig, DisplayError};
 use crate::gfx::rgb565::Rgb565Frame;
@@ -81,15 +84,23 @@ pub trait DisplaySession: Send {
     fn reset(&mut self) -> Result<(), DisplayError>;
 }
 
+enum ActiveBackend {
+    RevA(Transmitter<RealSerialTransport>),
+    RevC(RevCDisplay<RealSerialTransport>),
+}
+
 pub struct SerialSession {
     profile: String,
     selector: DeviceSelector,
     flood_bytes: usize,
     brightness_percent: u8,
+    source_rotate: u16,
     needs_flood: bool,
-    transmitter: Option<Transmitter<RealSerialTransport>>,
+    backend: Option<ActiveBackend>,
     printed_warnings: HashSet<String>,
     waiting_printed: bool,
+    last_wake_at: Option<Instant>,
+    rev_c_waited_for_companion: bool,
 }
 
 impl SerialSession {
@@ -97,6 +108,7 @@ impl SerialSession {
         device: &DeviceSection,
         flood_bytes: usize,
         brightness_percent: u8,
+        source_rotate: u16,
         needs_flood: bool,
     ) -> Self {
         Self {
@@ -110,10 +122,13 @@ impl SerialSession {
             },
             flood_bytes,
             brightness_percent,
+            source_rotate,
             needs_flood,
-            transmitter: None,
+            backend: None,
             printed_warnings: HashSet::new(),
             waiting_printed: false,
+            last_wake_at: None,
+            rev_c_waited_for_companion: false,
         }
     }
 
@@ -123,46 +138,19 @@ impl SerialSession {
         }
     }
 
-    fn delegate_control<F>(&mut self, action: F) -> Result<(), DisplayError>
-    where
-        F: FnOnce(&mut Transmitter<RealSerialTransport>) -> Result<(), DisplayError>,
-    {
-        let result = match self.transmitter.as_mut() {
-            Some(transmitter) => action(transmitter),
-            None => Ok(()),
-        };
-        match result {
-            Ok(()) => Ok(()),
-            Err(error) => {
-                self.disconnect();
-                Err(error)
-            }
-        }
+    fn uses_default_rev_a_selector(&self) -> bool {
+        self.selector.vid == 0x1A86
+            && self.selector.pid == 0x5722
+            && self.selector.serial.is_none()
+            && self.selector.port.is_none()
     }
-}
 
-impl DisplaySession for SerialSession {
-    fn try_connect(&mut self) -> bool {
-        if self.profile != "turzx-rev-a" {
-            let profile = self.profile.clone();
-            self.print_warning_once(&format!(
-                "display.device.profile '{profile}' is not supported (only turzx-rev-a)"
-            ));
-            return false;
-        }
-        let candidates = enumerate_system_ports();
-        let selection = select_port(&candidates, &self.selector);
+    fn try_connect_rev_a(&mut self, candidates: &[crate::display::device::PortInfo]) -> bool {
+        let selection = select_port(candidates, &self.selector);
         for warning in selection.warnings {
             self.print_warning_once(&warning);
         }
         let Some(port) = selection.port else {
-            if !self.waiting_printed {
-                eprintln!(
-                    "kurobe: display: waiting for a compatible device (VID 0x{:04x} PID 0x{:04x})",
-                    self.selector.vid, self.selector.pid
-                );
-                self.waiting_printed = true;
-            }
             return false;
         };
         let transport = match RealSerialTransport::open(&port.path) {
@@ -184,79 +172,253 @@ impl DisplaySession for SerialSession {
         );
         match Transmitter::connect(display, self.brightness_percent) {
             Ok(transmitter) => {
-                self.transmitter = Some(transmitter);
+                self.backend = Some(ActiveBackend::RevA(transmitter));
                 self.needs_flood = false;
                 self.waiting_printed = false;
-                eprintln!("kurobe: display: connected on {}", port.path.display());
+                eprintln!(
+                    "kurobe: display: connected on {} (turzx-rev-a)",
+                    port.path.display()
+                );
                 true
             }
             Err(error) => {
                 self.needs_flood = true;
-                eprintln!("kurobe: display link lost: {error}");
+                eprintln!("kurobe: {error}");
                 false
             }
         }
     }
 
+    fn try_connect_rev_c(
+        &mut self,
+        candidates: &[crate::display::device::PortInfo],
+        model_override: Option<crate::protocol_rev_c::RevCModel>,
+    ) -> bool {
+        let discovery = discover_rev_c_ports(candidates, self.selector.port.as_deref());
+        let Some(port) = discovery.awake else {
+            if let Some(trigger) = discovery.wake_trigger {
+                let due = self
+                    .last_wake_at
+                    .is_none_or(|last| last.elapsed() >= Duration::from_secs(10));
+                if due {
+                    eprintln!(
+                        "kurobe: display: waking Turing Rev C device on {}",
+                        trigger.path.display()
+                    );
+                    let _ = RealSerialTransport::open_no_flow_control(&trigger.path);
+                    self.last_wake_at = Some(Instant::now());
+                }
+            }
+            return false;
+        };
+        if discovery.wake_trigger.is_none()
+            && self.selector.port.is_none()
+            && !self.rev_c_waited_for_companion
+        {
+            self.rev_c_waited_for_companion = true;
+            return false;
+        }
+        let transport = match RealSerialTransport::open_no_flow_control(&port.path) {
+            Ok(transport) => transport,
+            Err(error) => {
+                eprintln!("kurobe: display link lost: {error}");
+                return false;
+            }
+        };
+        match RevCDisplay::connect(
+            transport,
+            discovery.model,
+            model_override,
+            self.brightness_percent,
+            self.source_rotate,
+            true,
+        ) {
+            Ok(display) => {
+                let model_name = display.model().name();
+                self.backend = Some(ActiveBackend::RevC(display));
+                self.needs_flood = false;
+                self.waiting_printed = false;
+                self.rev_c_waited_for_companion = false;
+                eprintln!(
+                    "kurobe: display: connected on {} (turzx-rev-c {model_name})",
+                    port.path.display()
+                );
+                true
+            }
+            Err(error) => {
+                eprintln!("kurobe: {error}");
+                false
+            }
+        }
+    }
+
+    fn delegate_control<F>(&mut self, action: F) -> Result<(), DisplayError>
+    where
+        F: FnOnce(&mut ActiveBackend, u8) -> Result<(), DisplayError>,
+    {
+        let brightness = self.brightness_percent;
+        let result = match self.backend.as_mut() {
+            Some(backend) => action(backend, brightness),
+            None => Ok(()),
+        };
+        match result {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                self.disconnect();
+                Err(error)
+            }
+        }
+    }
+}
+
+impl DisplaySession for SerialSession {
+    fn try_connect(&mut self) -> bool {
+        let candidates = enumerate_system_ports();
+        match self.profile.as_str() {
+            "turzx-rev-c" => {
+                if self.try_connect_rev_c(&candidates, None) {
+                    return true;
+                }
+            }
+            "turzx-rev-c-2inch" => {
+                if self
+                    .try_connect_rev_c(&candidates, Some(crate::protocol_rev_c::RevCModel::Inch21))
+                {
+                    return true;
+                }
+            }
+            "turzx-rev-c-5inch" => {
+                if self
+                    .try_connect_rev_c(&candidates, Some(crate::protocol_rev_c::RevCModel::Inch5))
+                {
+                    return true;
+                }
+            }
+            "turzx-rev-c-8inch" => {
+                if self
+                    .try_connect_rev_c(&candidates, Some(crate::protocol_rev_c::RevCModel::Inch88))
+                {
+                    return true;
+                }
+            }
+            "auto" => {
+                if self.try_connect_rev_a(&candidates) || self.try_connect_rev_c(&candidates, None)
+                {
+                    return true;
+                }
+            }
+            "turzx-rev-a" => {
+                if self.try_connect_rev_a(&candidates) {
+                    return true;
+                }
+                if self.uses_default_rev_a_selector() && self.try_connect_rev_c(&candidates, None) {
+                    return true;
+                }
+            }
+            other => {
+                let profile = other.to_string();
+                self.print_warning_once(&format!(
+                    "display.device.profile '{profile}' is not supported (expected turzx-rev-a, turzx-rev-c, turzx-rev-c-2inch, turzx-rev-c-5inch, turzx-rev-c-8inch, or auto)"
+                ));
+                return false;
+            }
+        }
+        if !self.waiting_printed {
+            if self.profile.starts_with("turzx-rev-c") {
+                eprintln!("kurobe: display: waiting for a compatible Turing Rev C device");
+            } else {
+                eprintln!(
+                    "kurobe: display: waiting for a compatible device (VID 0x{:04x} PID 0x{:04x} or Turing Rev C)",
+                    self.selector.vid, self.selector.pid
+                );
+            }
+            self.waiting_printed = true;
+        }
+        false
+    }
+
     fn disconnect(&mut self) {
-        if let Some(transmitter) = self.transmitter.take() {
+        if let Some(ActiveBackend::RevA(transmitter)) = self.backend.take() {
             self.needs_flood = self.needs_flood || transmitter.needs_flood();
         }
         self.waiting_printed = false;
+        self.rev_c_waited_for_companion = false;
     }
 
     fn is_connected(&self) -> bool {
-        self.transmitter
-            .as_ref()
-            .is_some_and(|transmitter| transmitter.is_connected())
+        match self.backend.as_ref() {
+            Some(ActiveBackend::RevA(transmitter)) => transmitter.is_connected(),
+            Some(ActiveBackend::RevC(display)) => display.is_connected(),
+            None => false,
+        }
     }
 
     fn needs_flood(&self) -> bool {
         self.needs_flood
-            || self
-                .transmitter
-                .as_ref()
-                .is_some_and(|transmitter| transmitter.needs_flood())
+            || match self.backend.as_ref() {
+                Some(ActiveBackend::RevA(transmitter)) => transmitter.needs_flood(),
+                Some(ActiveBackend::RevC(_)) | None => false,
+            }
     }
 
     fn submit_frame(&mut self, frame: Rgb565Frame, critical: bool) {
-        if let Some(transmitter) = self.transmitter.as_mut() {
-            transmitter.submit_frame(frame, critical);
+        match self.backend.as_mut() {
+            Some(ActiveBackend::RevA(transmitter)) => transmitter.submit_frame(frame, critical),
+            Some(ActiveBackend::RevC(display)) => display.submit_frame(frame, critical),
+            None => {}
         }
     }
 
     fn invalidate(&mut self) {
-        if let Some(transmitter) = self.transmitter.as_mut() {
-            transmitter.invalidate();
+        match self.backend.as_mut() {
+            Some(ActiveBackend::RevA(transmitter)) => transmitter.invalidate(),
+            Some(ActiveBackend::RevC(display)) => display.invalidate(),
+            None => {}
         }
     }
 
     fn run_cycle(&mut self, cfg: &TxConfig) -> Result<TxStats, TransmitError> {
-        match self.transmitter.as_mut() {
-            Some(transmitter) => transmitter.run_cycle(cfg),
+        match self.backend.as_mut() {
+            Some(ActiveBackend::RevA(transmitter)) => transmitter.run_cycle(cfg),
+            Some(ActiveBackend::RevC(display)) => display.run_cycle(),
             None => Err(TransmitError::Display(DisplayError::NotConnected)),
         }
     }
 
     fn set_brightness(&mut self, percent: u8) -> Result<(), DisplayError> {
         self.brightness_percent = percent;
-        self.delegate_control(|transmitter| transmitter.set_brightness(percent))
+        self.delegate_control(|backend, value| match backend {
+            ActiveBackend::RevA(transmitter) => transmitter.set_brightness(value),
+            ActiveBackend::RevC(display) => display.set_brightness(value),
+        })
     }
 
     fn screen_on(&mut self) -> Result<(), DisplayError> {
-        self.delegate_control(|transmitter| transmitter.screen_on())
+        self.delegate_control(|backend, brightness| match backend {
+            ActiveBackend::RevA(transmitter) => transmitter.screen_on(),
+            ActiveBackend::RevC(display) => display.screen_on(brightness),
+        })
     }
 
     fn screen_off(&mut self) -> Result<(), DisplayError> {
-        self.delegate_control(|transmitter| transmitter.screen_off())
+        self.delegate_control(|backend, _| match backend {
+            ActiveBackend::RevA(transmitter) => transmitter.screen_off(),
+            ActiveBackend::RevC(display) => display.screen_off(),
+        })
     }
 
     fn clear(&mut self) -> Result<(), DisplayError> {
-        self.delegate_control(|transmitter| transmitter.clear())
+        self.delegate_control(|backend, _| match backend {
+            ActiveBackend::RevA(transmitter) => transmitter.clear(),
+            ActiveBackend::RevC(display) => display.clear(),
+        })
     }
 
     fn reset(&mut self) -> Result<(), DisplayError> {
-        self.delegate_control(|transmitter| transmitter.reset())
+        self.delegate_control(|backend, _| match backend {
+            ActiveBackend::RevA(transmitter) => transmitter.reset(),
+            ActiveBackend::RevC(display) => display.reset(),
+        })
     }
 }
 
@@ -620,6 +782,7 @@ pub fn run_daemon(
         &config.display.device,
         config.display.flood_bytes,
         config.display.brightness,
+        config.display.rotate,
         needs_flood,
     );
     let worker = IoWorker::new(

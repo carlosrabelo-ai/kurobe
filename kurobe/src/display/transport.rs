@@ -35,17 +35,43 @@ pub struct RealSerialTransport {
 
 impl RealSerialTransport {
     pub fn open(path: &Path) -> Result<Self, SerialError> {
+        Self::open_with_flow_control(
+            path,
+            serialport::FlowControl::Hardware,
+            serialport::ClearBuffer::Input,
+            true,
+        )
+    }
+
+    pub fn open_no_flow_control(path: &Path) -> Result<Self, SerialError> {
+        Self::open_with_flow_control(
+            path,
+            serialport::FlowControl::None,
+            serialport::ClearBuffer::All,
+            false,
+        )
+    }
+
+    fn open_with_flow_control(
+        path: &Path,
+        flow_control: serialport::FlowControl,
+        clear_buffer: serialport::ClearBuffer,
+        assert_dtr: bool,
+    ) -> Result<Self, SerialError> {
         let mut port = serialport::new(path.to_string_lossy(), 115_200)
             .data_bits(serialport::DataBits::Eight)
             .parity(serialport::Parity::None)
             .stop_bits(serialport::StopBits::One)
-            .flow_control(serialport::FlowControl::Hardware)
-            .dtr_on_open(true)
+            .flow_control(flow_control)
+            .timeout(Duration::from_secs(2))
+            .dtr_on_open(assert_dtr)
             .open()
             .map_err(|e| SerialError::Io(e.to_string()))?;
-        port.write_data_terminal_ready(true)
-            .map_err(|e| SerialError::Io(e.to_string()))?;
-        port.clear(serialport::ClearBuffer::Input)
+        if assert_dtr {
+            port.write_data_terminal_ready(true)
+                .map_err(|e| SerialError::Io(e.to_string()))?;
+        }
+        port.clear(clear_buffer)
             .map_err(|e| SerialError::Io(e.to_string()))?;
         Ok(Self { port })
     }
@@ -53,9 +79,17 @@ impl RealSerialTransport {
 
 impl SerialTransport for RealSerialTransport {
     fn write(&mut self, buf: &[u8]) -> Result<usize, SerialError> {
-        self.port
-            .write(buf)
-            .map_err(|e| SerialError::Io(e.to_string()))
+        match self.port.write(buf) {
+            Ok(count) => Ok(count),
+            Err(e)
+                if e.kind() == std::io::ErrorKind::TimedOut
+                    || e.kind() == std::io::ErrorKind::WouldBlock
+                    || e.kind() == std::io::ErrorKind::Interrupted =>
+            {
+                Ok(0)
+            }
+            Err(e) => Err(SerialError::Io(e.to_string())),
+        }
     }
 
     fn flush(&mut self) -> Result<(), SerialError> {
@@ -74,7 +108,7 @@ impl SerialTransport for RealSerialTransport {
         self.port
             .set_timeout(timeout)
             .map_err(|e| SerialError::Io(e.to_string()))?;
-        let mut buf = [0u8; 64];
+        let mut buf = [0u8; 1024];
         match self.port.read(&mut buf) {
             Ok(n) => Ok(buf[..n].to_vec()),
             Err(e)

@@ -549,12 +549,26 @@ fn validate_device(
         let default = "turzx-rev-a";
         let current_value = current.map(|device| device.profile.clone());
         out.profile = match item {
-            Value::String(parsed) if parsed == default => default.to_string(),
+            Value::String(parsed)
+                if matches!(
+                    parsed.as_str(),
+                    "turzx-rev-a"
+                        | "turzx-rev-c"
+                        | "turzx-rev-c-2inch"
+                        | "turzx-rev-c-5inch"
+                        | "turzx-rev-c-8inch"
+                        | "auto"
+                ) =>
+            {
+                parsed.clone()
+            }
             Value::String(parsed) => {
                 push_warning(
                     warnings,
                     "display.device.profile",
-                    &format!("'{parsed}' is not supported (only turzx-rev-a)"),
+                    &format!(
+                        "'{parsed}' is not supported (expected turzx-rev-a, turzx-rev-c, turzx-rev-c-2inch, turzx-rev-c-5inch, turzx-rev-c-8inch, or auto)"
+                    ),
                     default,
                     current_value.clone(),
                 );

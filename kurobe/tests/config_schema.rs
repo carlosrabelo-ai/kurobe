@@ -223,7 +223,7 @@ fn tile_budget_profile_time_usb_and_pair_warnings() {
     );
     check(
         "display:\n  device:\n    profile: rev-b\n",
-        "config: display.device.profile: 'rev-b' is not supported (only turzx-rev-a); using turzx-rev-a",
+        "config: display.device.profile: 'rev-b' is not supported (expected turzx-rev-a, turzx-rev-c, turzx-rev-c-2inch, turzx-rev-c-5inch, turzx-rev-c-8inch, or auto); using turzx-rev-a",
     );
     check(
         "display:\n  device:\n    vid: \"zzzz\"\n",

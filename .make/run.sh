@@ -15,4 +15,8 @@ if [ ! -x "$BIN" ]; then
     exit 1
 fi
 
+if [ "$#" -eq 0 ]; then
+    exec "$BIN" run
+fi
+
 exec "$BIN" "$@"

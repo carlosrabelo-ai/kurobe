@@ -1,11 +1,10 @@
-use std::path::PathBuf;
-
 #[cfg(target_os = "linux")]
 use std::fs;
-#[cfg(target_os = "linux")]
 use std::path::Path;
+use std::path::PathBuf;
 
 use crate::protocol::{DEFAULT_PID, DEFAULT_VID};
+use crate::protocol_rev_c::RevCModel;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PortInfo {
@@ -239,4 +238,72 @@ fn join_paths(candidates: &[PortInfo]) -> String {
         .map(|candidate| candidate.path.display().to_string())
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RevCPortDiscovery {
+    pub awake: Option<PortInfo>,
+    pub wake_trigger: Option<PortInfo>,
+    pub model: RevCModel,
+}
+
+fn is_rev_c_wake_trigger(port: &PortInfo) -> bool {
+    matches!(
+        port.serial.as_deref(),
+        Some("CT21INCH" | "USB7INCH" | "CT88INCH")
+    ) || (port.vid == 0x1A86 && port.pid == 0xCA21)
+}
+
+fn is_rev_c_awake_port(port: &PortInfo) -> bool {
+    port.serial.as_deref() == Some("20080411")
+        || (port.vid == 0x0525 && port.pid == 0xA4A7)
+        || (port.vid == 0x1D6B && matches!(port.pid, 0x0106 | 0x0121))
+}
+
+fn rev_c_model_from_trigger(port: &PortInfo) -> RevCModel {
+    match port.serial.as_deref() {
+        Some("CT21INCH") => RevCModel::Inch21,
+        Some("CT88INCH") => RevCModel::Inch88,
+        Some("USB7INCH") => RevCModel::Inch5,
+        _ if port.vid == 0x1A86 && port.pid == 0xCA21 => RevCModel::Inch21,
+        _ => RevCModel::Inch5,
+    }
+}
+
+pub fn discover_rev_c_ports(
+    candidates: &[PortInfo],
+    explicit_port: Option<&Path>,
+) -> RevCPortDiscovery {
+    let wake_trigger = candidates
+        .iter()
+        .find(|port| is_rev_c_wake_trigger(port))
+        .cloned();
+    let model = wake_trigger
+        .as_ref()
+        .map(rev_c_model_from_trigger)
+        .unwrap_or(RevCModel::Inch5);
+    let awake = if let Some(path) = explicit_port {
+        Some(
+            candidates
+                .iter()
+                .find(|port| port.path.as_path() == path)
+                .cloned()
+                .unwrap_or(PortInfo {
+                    path: path.to_path_buf(),
+                    vid: 0,
+                    pid: 0,
+                    serial: None,
+                }),
+        )
+    } else {
+        candidates
+            .iter()
+            .find(|port| is_rev_c_awake_port(port))
+            .cloned()
+    };
+    RevCPortDiscovery {
+        awake,
+        wake_trigger,
+        model,
+    }
 }

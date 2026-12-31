@@ -24,7 +24,7 @@ build-windows: ## Release build for Windows into target/release/ (requires cross
 	@../.make/build-windows.sh
 
 run: ## Run debug binary
-	@../.make/run.sh
+	@../.make/run.sh $(ARGS)
 
 test: ## Run cargo test
 	@../.make/test.sh

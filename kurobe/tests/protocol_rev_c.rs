@@ -1,0 +1,275 @@
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::Duration;
+
+use kurobe::display::device::{PortInfo, discover_rev_c_ports};
+use kurobe::display::rev_c::{RevCDisplay, rgb565_portrait_to_rev_c_bgra};
+use kurobe::display::transport::{SerialError, SerialTransport};
+use kurobe::gfx::canvas::{Canvas, Rgba};
+use kurobe::gfx::rgb565::Rgb565Frame;
+use kurobe::gfx::rotate::Rotation;
+use kurobe::protocol_rev_c::{
+    REV_C_PACKET_SIZE, RevCModel, encode_display_bitmap_header, encode_full_image_payload,
+    encode_hello, encode_options, encode_pre_update_bitmap, encode_query_status, encode_screen_off,
+    encode_screen_on, encode_set_brightness, encode_start_display_bitmap, encode_stop_media,
+    encode_stop_video, encode_update_band,
+};
+
+#[test]
+fn rev_c_command_packets_are_250_byte_aligned() {
+    let hello = encode_hello();
+    assert_eq!(hello.len(), REV_C_PACKET_SIZE);
+    assert_eq!(
+        &hello[..12],
+        &[
+            0x01, 0xEF, 0x69, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0xC5, 0xD3
+        ]
+    );
+
+    for (percent, expected) in [(0, 0u8), (50, 127u8), (100, 255u8)] {
+        let packet = encode_set_brightness(percent);
+        assert_eq!(packet.len(), REV_C_PACKET_SIZE);
+        assert_eq!(
+            &packet[..11],
+            &[
+                0x7B, 0xEF, 0x69, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, expected
+            ]
+        );
+    }
+
+    let options = encode_options(false);
+    assert_eq!(options.len(), REV_C_PACKET_SIZE);
+    assert_eq!(options[0], 0x7D);
+    assert_eq!(options[13], 0x00);
+    assert_eq!(encode_options(true)[13], 0x01);
+
+    assert_eq!(encode_stop_video().len(), REV_C_PACKET_SIZE);
+    assert_eq!(encode_stop_video()[0], 0x79);
+    assert_eq!(encode_stop_media().len(), REV_C_PACKET_SIZE);
+    assert_eq!(encode_stop_media()[0], 0x96);
+    assert_eq!(encode_screen_off()[0], 0x83);
+    assert_eq!(encode_screen_off()[6], 0x01);
+    assert_eq!(encode_screen_on()[0], 0x83);
+    assert_eq!(encode_screen_on()[6], 0x00);
+
+    let start = encode_start_display_bitmap();
+    assert_eq!(start.len(), REV_C_PACKET_SIZE);
+    assert!(start.iter().all(|&byte| byte == 0x2C));
+
+    for (model, tag) in [
+        (RevCModel::Inch21, [0x0E, 0x10]),
+        (RevCModel::Inch5, [0x17, 0x70]),
+        (RevCModel::Inch88, [0x38, 0x40]),
+    ] {
+        let header = encode_display_bitmap_header(model);
+        assert_eq!(header.len(), REV_C_PACKET_SIZE);
+        assert_eq!(&header[..4], &[0xC8, 0xEF, 0x69, 0x00]);
+        assert_eq!(&header[4..6], &tag);
+        assert_eq!(&header[6..8], &[0x0E, 0x10]);
+    }
+}
+
+#[test]
+fn rev_c_full_image_and_update_band_framing() {
+    let mut bgra = vec![0xAAu8; 251];
+    bgra[248] = 0x11;
+    bgra[249] = 0x22;
+    let full = encode_full_image_payload(&bgra);
+    assert_eq!(full.len(), 500);
+    assert_eq!(full[248], 0x11);
+    assert_eq!(full[249], 0x00);
+    assert_eq!(full[250], 0x22);
+
+    let panel_bgra = vec![0x55u8; 480 * 480 * 4];
+    let (hdr21, data21) = encode_update_band(RevCModel::Inch21, 95, 10, 1, &panel_bgra, 7);
+    assert_eq!(hdr21.len(), REV_C_PACKET_SIZE);
+    assert_eq!(hdr21[0], 0xCC);
+    let expected_raw_len_21: usize = 5 + 480 * 3;
+    let expected_size_21 = (expected_raw_len_21 + 2) as u32;
+    assert_eq!(
+        u32::from_be_bytes([0, hdr21[4], hdr21[5], hdr21[6]]),
+        expected_size_21
+    );
+    assert_eq!(
+        u32::from_be_bytes([hdr21[10], hdr21[11], hdr21[12], hdr21[13]]),
+        7
+    );
+    assert_eq!(data21.len() % REV_C_PACKET_SIZE, 0);
+    let expected_chunks_21 = expected_raw_len_21.div_ceil(249);
+    let payload_end_21 = expected_raw_len_21 + (expected_chunks_21 - 1);
+    assert_eq!(&data21[payload_end_21..payload_end_21 + 2], &[0xEF, 0x69]);
+    assert_eq!(data21[249], 0x00);
+
+    let panel_bgra_5 = vec![0x33u8; 800 * 480 * 4];
+    let (hdr5, _data5) = encode_update_band(RevCModel::Inch5, 92, 0, 1, &panel_bgra_5, 1);
+    let expected_raw_len_5 = 5 + 800 * 4;
+    let expected_size_5 = (expected_raw_len_5 + 2) as u32;
+    assert_eq!(
+        u32::from_be_bytes([0, hdr5[4], hdr5[5], hdr5[6]]),
+        expected_size_5
+    );
+    assert_eq!(
+        RevCModel::from_hello_id("chs_21inch.dev1_rom1.88"),
+        Some(RevCModel::Inch21)
+    );
+    assert_eq!(
+        RevCModel::from_hello_id("chs_5inch.dev1_rom1.88"),
+        Some(RevCModel::Inch5)
+    );
+    assert_eq!(
+        RevCModel::from_hello_id("chs_88inch.dev1_rom1.90"),
+        Some(RevCModel::Inch88)
+    );
+    assert_eq!(RevCModel::from_hello_id("unknown"), None);
+}
+
+#[test]
+fn rev_c_discover_ports_identifies_companion_and_awake() {
+    let ports = vec![
+        PortInfo {
+            path: PathBuf::from("/dev/ttyACM0"),
+            vid: 0x1D6B,
+            pid: 0x0106,
+            serial: Some("20080411".to_string()),
+        },
+        PortInfo {
+            path: PathBuf::from("/dev/ttyACM1"),
+            vid: 0x1A86,
+            pid: 0xCA21,
+            serial: Some("CT21INCH".to_string()),
+        },
+    ];
+    let discovery = discover_rev_c_ports(&ports, None);
+    assert_eq!(discovery.model, RevCModel::Inch21);
+    assert_eq!(
+        discovery.awake.as_ref().map(|p| p.path.as_path()),
+        Some(PathBuf::from("/dev/ttyACM0").as_path())
+    );
+    assert_eq!(
+        discovery.wake_trigger.as_ref().map(|p| p.path.as_path()),
+        Some(PathBuf::from("/dev/ttyACM1").as_path())
+    );
+}
+
+#[derive(Default)]
+struct MockState {
+    writes: Vec<Vec<u8>>,
+    hello_reply: Vec<u8>,
+}
+
+struct MockTransport {
+    state: Rc<RefCell<MockState>>,
+}
+
+impl SerialTransport for MockTransport {
+    fn write(&mut self, buf: &[u8]) -> Result<usize, SerialError> {
+        self.state.borrow_mut().writes.push(buf.to_vec());
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> Result<(), SerialError> {
+        Ok(())
+    }
+
+    fn reset_input(&mut self) -> Result<(), SerialError> {
+        Ok(())
+    }
+
+    fn read_timeout(&mut self, _timeout: Duration) -> Result<Vec<u8>, SerialError> {
+        Ok(std::mem::take(&mut self.state.borrow_mut().hello_reply))
+    }
+}
+
+#[test]
+fn rev_c_display_connect_full_frame_and_partial_update() {
+    let state = Rc::new(RefCell::new(MockState {
+        writes: Vec::new(),
+        hello_reply: b"chs_5inch.dev1_rom1.87\0".to_vec(),
+    }));
+    let transport = MockTransport {
+        state: Rc::clone(&state),
+    };
+    let mut display = RevCDisplay::connect(
+        transport,
+        RevCModel::Inch21,
+        Some(RevCModel::Inch21),
+        50,
+        90,
+        false,
+    )
+    .unwrap();
+    assert_eq!(display.rom_version(), 87);
+    {
+        let writes = &state.borrow().writes;
+        assert_eq!(writes[0], encode_hello());
+        assert_eq!(writes[1], encode_stop_video());
+        assert_eq!(writes[2], encode_stop_media());
+        assert_eq!(writes[3], encode_set_brightness(50));
+        assert_eq!(writes[4], encode_options(false));
+    }
+
+    state.borrow_mut().writes.clear();
+    let canvas = Canvas::new(480, 320, Rgba::rgb(0, 0, 0)).unwrap();
+    let frame = Rgb565Frame::from_canvas(&canvas, Rotation::Deg90);
+    display.submit_frame(frame, false);
+    let stats = display.run_cycle().unwrap();
+    assert_eq!(stats.critical, 1);
+    assert_eq!(stats.rects, 1);
+    {
+        let writes = &state.borrow().writes;
+        assert_eq!(writes[0], encode_pre_update_bitmap());
+        assert_eq!(writes[1], encode_start_display_bitmap());
+        assert_eq!(writes[2], encode_display_bitmap_header(RevCModel::Inch21));
+        assert_eq!(writes[writes.len() - 1], encode_query_status());
+        let payload_len: usize = writes[3..writes.len() - 1].iter().map(Vec::len).sum();
+        assert_eq!(payload_len % REV_C_PACKET_SIZE, 0);
+        assert!(payload_len > 480 * 480 * 4);
+    }
+
+    state.borrow_mut().writes.clear();
+    let mut changed = canvas.clone();
+    changed.put_pixel(10, 10, Rgba::rgb(255, 0, 0));
+    let frame2 = Rgb565Frame::from_canvas(&changed, Rotation::Deg90);
+    display.submit_frame(frame2, false);
+    let stats2 = display.run_cycle().unwrap();
+    assert_eq!(stats2.critical, 0);
+    assert_eq!(stats2.rects, 1);
+    {
+        let writes = &state.borrow().writes;
+        assert_eq!(writes.len(), 3);
+        assert_eq!(writes[0][0], 0xCC);
+        assert_eq!(writes[2], encode_query_status());
+    }
+}
+
+#[test]
+fn rgb565_portrait_to_rev_c_bgra_unrotates_and_centers() {
+    let mut canvas = Canvas::new(480, 320, Rgba::rgb(0, 0, 0)).unwrap();
+    canvas.put_pixel(12, 34, Rgba::rgb(255, 0, 0));
+    for rotation in [Rotation::Deg90, Rotation::Deg270] {
+        let frame = Rgb565Frame::from_canvas(&canvas, rotation);
+        let bgra = rgb565_portrait_to_rev_c_bgra(&frame, RevCModel::Inch21, rotation.degrees());
+        assert_eq!(bgra.len(), 480 * 480 * 4);
+        let index = ((34 + 80) * 480 + 12) * 4;
+        assert_eq!(&bgra[index..index + 4], &[0, 0, 255, 255]);
+    }
+
+    let full_red = Canvas::new(480, 320, Rgba::rgb(255, 0, 0)).unwrap();
+    let frame5 = Rgb565Frame::from_canvas(&full_red, Rotation::Deg90);
+    let mut bgra5_canvas = Canvas::new(480, 320, Rgba::rgb(0, 0, 0)).unwrap();
+    bgra5_canvas.put_pixel(0, 0, Rgba::rgb(0, 0, 0));
+    bgra5_canvas.put_pixel(240, 160, Rgba::rgb(255, 0, 0));
+    let bgra5 = rgb565_portrait_to_rev_c_bgra(&frame5, RevCModel::Inch5, 90);
+    assert_eq!(bgra5.len(), 800 * 480 * 4);
+    let center_5 = (240 * 800 + 400) * 4;
+    assert_eq!(&bgra5[center_5..center_5 + 4], &[0, 0, 255, 255]);
+
+    let frame5_margin = Rgb565Frame::from_canvas(&bgra5_canvas, Rotation::Deg90);
+    let bgra5_margin = rgb565_portrait_to_rev_c_bgra(&frame5_margin, RevCModel::Inch5, 90);
+    assert_eq!(&bgra5_margin[0..4], &[0, 0, 0, 255]);
+    assert_eq!(
+        &bgra5_margin[(240 * 800 + 40) * 4..(240 * 800 + 40) * 4 + 4],
+        &[0, 0, 0, 255]
+    );
+}
