@@ -369,7 +369,14 @@ impl<T: SerialTransport> RevCDisplay<T> {
             self.send_full_bgra(&bgra)
         } else {
             let prev = self.prev_bgra.as_ref().expect("checked above");
-            let rects = diff_bgra_rects(prev, &bgra, panel_w, panel_h, DIFF_TILE_PX, DIFF_MERGE_GAP_PX);
+            let rects = diff_bgra_rects(
+                prev,
+                &bgra,
+                panel_w,
+                panel_h,
+                DIFF_TILE_PX,
+                DIFF_MERGE_GAP_PX,
+            );
             if rects.is_empty() {
                 self.desired_bgra = Some(bgra);
                 return Ok(TxStats::default());
