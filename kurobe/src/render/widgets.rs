@@ -12,7 +12,9 @@ use crate::render::pages::{
     DEFAULT_BIG_PX, LEGEND_LINE_H, LEGEND_X, LEGEND_Y, RING_CX, RING_CY, RING_RADIUS,
 };
 use crate::render::palette::{arc_color, bar_color, clamp01, segment_color, spectrum_color};
-use crate::render::text::{TextAlign, draw_text, text_height, text_width};
+use crate::render::text::{
+    TextAlign, compact_label, draw_text, text_height, text_width, truncate_to_width,
+};
 use crate::render::theme::Theme;
 use crate::sensors::MetricValue;
 
@@ -241,29 +243,19 @@ pub fn draw_ring(
         }
     }
 
+    let track_color = Rgba::rgba(
+        theme.colors.border.r,
+        theme.colors.border.g,
+        theme.colors.border.b,
+        140,
+    );
+    let mut inner_arc_radius: Option<f64> = None;
     for arc in &ring.arcs {
-        let Some(value) = metric_number(lookup(&arc.value)) else {
-            continue;
-        };
-        let max = match &arc.max {
-            MaxSpec::Fixed(max) => *max,
-            MaxSpec::Key(key) => metric_number(lookup(key)).unwrap_or(100.0),
-        };
-        let min = arc.min;
-        let level = if max > min {
-            clamp01((value - min) / (max - min))
-        } else {
-            0.0
-        };
-        if level <= 0.0 {
-            continue;
-        }
-        let sweep = level * 2.0 * PI;
         let radius = f64::from(arc.radius);
         let width = f64::from(arc.width);
         let inner = radius - width / 2.0;
         let outer = radius + width / 2.0;
-        let color = arc_color(value, min, max, &arc.color, theme);
+        inner_arc_radius = Some(inner_arc_radius.map_or(inner, |cur| cur.min(inner)));
         let center_x = f64::from(RING_CX);
         let center_y = f64::from(RING_CY);
         let min_x = (center_x - outer - 1.0).floor().max(0.0) as u32;
@@ -274,6 +266,28 @@ pub fn draw_ring(
         let max_y = (center_y + outer + 1.0)
             .ceil()
             .min(f64::from(canvas.height())) as u32;
+
+        let value_opt = metric_number(lookup(&arc.value));
+        let max = match &arc.max {
+            MaxSpec::Fixed(max) => *max,
+            MaxSpec::Key(key) => metric_number(lookup(key)).unwrap_or(100.0),
+        };
+        let min = arc.min;
+        let (sweep, color_opt) = match value_opt {
+            Some(value) if max > min => {
+                let level = clamp01((value - min) / (max - min));
+                (
+                    level * 2.0 * PI,
+                    if level > 0.0 {
+                        Some(arc_color(value, min, max, &arc.color, theme))
+                    } else {
+                        None
+                    },
+                )
+            }
+            _ => (0.0, None),
+        };
+
         for py in min_y..max_y {
             for px in min_x..max_x {
                 let dx = f64::from(px) + 0.5 - center_x;
@@ -282,43 +296,95 @@ pub fn draw_ring(
                 if distance < inner || distance >= outer {
                     continue;
                 }
-                let mut theta = dx.atan2(-dy);
-                if theta < 0.0 {
-                    theta += 2.0 * PI;
-                }
-                if theta <= sweep {
-                    canvas.put_pixel(px, py, color);
+                canvas.blend_pixel(px, py, track_color);
+                if let Some(color) = color_opt {
+                    let mut theta = dx.atan2(-dy);
+                    if theta < 0.0 {
+                        theta += 2.0 * PI;
+                    }
+                    if theta <= sweep {
+                        canvas.put_pixel(px, py, color);
+                    }
                 }
             }
         }
     }
 
     if let Some(center) = &ring.center {
-        let draw_centered =
-            |canvas: &mut Canvas, spec: &Option<TextSpec>, offset: i32, scale: u32| {
-                let Some(spec) = spec else {
-                    return;
-                };
-                let y = RING_CY as i32 + offset;
-                if y < 0 {
-                    return;
+        let label_offset = if inner_arc_radius.is_some() {
+            -42
+        } else {
+            CENTER_LABEL_Y_OFFSET
+        };
+        let label_max_w = inner_arc_radius
+            .map(|r| {
+                let dy = (label_offset as f64).abs();
+                if r > dy {
+                    ((2.0 * (r * r - dy * dy).sqrt()) - 6.0).max(40.0) as u32
+                } else {
+                    96
                 }
-                let resolved = resolve_text(spec, lookup, theme);
-                draw_text(
-                    canvas,
-                    RING_CX,
-                    y as u32,
-                    &resolved.text,
-                    scale,
-                    resolved.color,
-                    TextAlign::Center,
-                );
+            })
+            .unwrap_or(164);
+        let line_max_w = inner_arc_radius
+            .map(|r| ((r * 1.6) as u32).max(60))
+            .unwrap_or(164);
+
+        let draw_centered_fit = |canvas: &mut Canvas,
+                                 spec: &Option<TextSpec>,
+                                 offset: i32,
+                                 scale: u32,
+                                 max_w: Option<u32>,
+                                 compact: bool| {
+            let Some(spec) = spec else {
+                return;
             };
-        draw_centered(canvas, &center.label, CENTER_LABEL_Y_OFFSET, 1);
+            let y = RING_CY as i32 + offset;
+            if y < 0 {
+                return;
+            }
+            let resolved = resolve_text(spec, lookup, theme);
+            let text = match max_w {
+                Some(limit) if compact => compact_label(&resolved.text, scale, limit),
+                Some(limit) => truncate_to_width(&resolved.text, scale, limit),
+                None => resolved.text,
+            };
+            draw_text(
+                canvas,
+                RING_CX,
+                y as u32,
+                &text,
+                scale,
+                resolved.color,
+                TextAlign::Center,
+            );
+        };
+        draw_centered_fit(
+            canvas,
+            &center.label,
+            label_offset,
+            1,
+            Some(label_max_w),
+            true,
+        );
         let big_scale = (center.big_px.unwrap_or(DEFAULT_BIG_PX) / 7).clamp(1, 8);
-        draw_centered(canvas, &center.big, CENTER_BIG_Y_OFFSET, big_scale);
-        draw_centered(canvas, &center.line1, CENTER_LINE1_Y_OFFSET, 1);
-        draw_centered(canvas, &center.line2, CENTER_LINE2_Y_OFFSET, 1);
+        draw_centered_fit(canvas, &center.big, CENTER_BIG_Y_OFFSET, big_scale, None, false);
+        draw_centered_fit(
+            canvas,
+            &center.line1,
+            CENTER_LINE1_Y_OFFSET,
+            1,
+            Some(line_max_w),
+            false,
+        );
+        draw_centered_fit(
+            canvas,
+            &center.line2,
+            CENTER_LINE2_Y_OFFSET,
+            1,
+            Some(line_max_w),
+            false,
+        );
     }
 }
 
@@ -385,16 +451,23 @@ fn draw_main_card(
         let total_height = count * 8 + (count - 1) * 4;
         let start_y = bottom.saturating_sub(total_height);
         for (index, spec) in bar_specs.iter().enumerate() {
-            let Some(bar) = resolve_bar(spec, lookup, theme) else {
-                continue;
-            };
+            let resolved = resolve_bar(spec, lookup, theme);
             let bar_y = start_y + index as u32 * 12;
-            let (track_x, track_w) = if let Some(label) = &bar.label {
+            let label_text = resolved
+                .as_ref()
+                .and_then(|bar| bar.label.clone())
+                .or_else(|| {
+                    spec.label
+                        .as_ref()
+                        .map(|template| format_template(template, lookup))
+                });
+            let (track_x, track_w) = if let Some(label) = &label_text {
+                let label_fit = truncate_to_width(label, 1, 40);
                 draw_text(
                     canvas,
                     left,
                     bar_y,
-                    label,
+                    &label_fit,
                     1,
                     theme.colors.dim,
                     TextAlign::Left,
@@ -404,10 +477,12 @@ fn draw_main_card(
                 (left, width)
             };
             canvas.fill_rect(track_x, bar_y, track_w, 8, theme.colors.border);
-            let fill_width = (bar.fraction * f64::from(track_w))
-                .round()
-                .clamp(0.0, f64::from(track_w)) as u32;
-            canvas.fill_rect(track_x, bar_y, fill_width, 8, bar.color);
+            if let Some(bar) = resolved {
+                let fill_width = (bar.fraction * f64::from(track_w))
+                    .round()
+                    .clamp(0.0, f64::from(track_w)) as u32;
+                canvas.fill_rect(track_x, bar_y, fill_width, 8, bar.color);
+            }
         }
     }
 }
@@ -427,34 +502,77 @@ fn draw_stats_card(
 ) {
     let count = stats.items.len();
     if count > 0 {
-        let column_w = width / count as u32;
         let items_top = if title_present { top + 14 } else { top };
-        for (index, item) in stats.items.iter().enumerate() {
-            let x = left + index as u32 * column_w;
-            draw_text(
-                canvas,
-                x,
-                items_top,
-                &item.label,
-                1,
-                theme.colors.dim,
-                TextAlign::Left,
-            );
+        let footer_reserve = if stats.footer.is_some() { 12 } else { 0 };
+        let avail_h = bottom.saturating_sub(items_top + footer_reserve);
+        let single_col_w = width / count as u32;
+        let single_row_overflow = stats.items.iter().any(|item| {
             let resolved = resolve_text(&item.text, lookup, theme);
-            let scale = if text_width(&resolved.text, 2) <= column_w.saturating_sub(4) {
-                2
-            } else {
-                1
-            };
-            draw_text(
-                canvas,
-                x,
-                items_top + 9,
-                &resolved.text,
-                scale,
-                resolved.color,
-                TextAlign::Left,
-            );
+            text_width(&resolved.text, 1) > single_col_w.saturating_sub(4)
+        });
+        let use_two_by_two = (count == 4 && avail_h >= 36)
+            || (count > 1 && avail_h >= 36 && single_row_overflow);
+        if use_two_by_two {
+            let cols = 2u32;
+            let col_w = width / cols;
+            let num_rows = (count as u32).div_ceil(cols);
+            let row_h = avail_h / num_rows.max(1);
+            for (index, item) in stats.items.iter().enumerate() {
+                let col = (index as u32) % cols;
+                let row = (index as u32) / cols;
+                let x = left + col * col_w;
+                let ry = items_top + row * row_h;
+                let label_fit = truncate_to_width(&item.label, 1, col_w.saturating_sub(4));
+                draw_text(canvas, x, ry, &label_fit, 1, theme.colors.dim, TextAlign::Left);
+                let resolved = resolve_text(&item.text, lookup, theme);
+                let max_val_w = col_w.saturating_sub(6);
+                let (scale, value_text) = if row_h >= 24 && text_width(&resolved.text, 2) <= max_val_w
+                {
+                    (2, resolved.text)
+                } else {
+                    (1, truncate_to_width(&resolved.text, 1, col_w.saturating_sub(4)))
+                };
+                draw_text(
+                    canvas,
+                    x,
+                    ry + 9,
+                    &value_text,
+                    scale,
+                    resolved.color,
+                    TextAlign::Left,
+                );
+            }
+        } else {
+            let column_w = single_col_w;
+            for (index, item) in stats.items.iter().enumerate() {
+                let x = left + index as u32 * column_w;
+                let max_w = column_w.saturating_sub(4);
+                let label_fit = truncate_to_width(&item.label, 1, max_w);
+                draw_text(
+                    canvas,
+                    x,
+                    items_top,
+                    &label_fit,
+                    1,
+                    theme.colors.dim,
+                    TextAlign::Left,
+                );
+                let resolved = resolve_text(&item.text, lookup, theme);
+                let (scale, value_text) = if text_width(&resolved.text, 2) <= max_w {
+                    (2, resolved.text)
+                } else {
+                    (1, truncate_to_width(&resolved.text, 1, max_w))
+                };
+                draw_text(
+                    canvas,
+                    x,
+                    items_top + 9,
+                    &value_text,
+                    scale,
+                    resolved.color,
+                    TextAlign::Left,
+                );
+            }
         }
     }
     if let Some(footer) = &stats.footer {
@@ -535,12 +653,19 @@ fn draw_list_card(
         if row_y >= bottom {
             break;
         }
+        let value_w = row
+            .text
+            .as_ref()
+            .map(|text| text_width(&text.text, 1) + 6)
+            .unwrap_or(0);
         if let Some(label) = &row.label {
+            let max_label_w = width.saturating_sub(value_w);
+            let label_fit = truncate_to_width(&label.text, 1, max_label_w);
             draw_text(
                 canvas,
                 left,
                 row_y,
-                &label.text,
+                &label_fit,
                 1,
                 label.color,
                 TextAlign::Left,
@@ -704,11 +829,12 @@ pub fn draw_card(
     let bottom = top + height;
     if let Some(title) = &card.title {
         let resolved = resolve_text(title, lookup, theme);
+        let title_fit = truncate_to_width(&resolved.text, 1, width);
         draw_text(
             canvas,
             left,
             top,
-            &resolved.text,
+            &title_fit,
             1,
             resolved.color,
             TextAlign::Left,

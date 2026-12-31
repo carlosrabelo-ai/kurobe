@@ -1012,3 +1012,88 @@ fn unicode_degree_middledot_and_truncation() {
     assert!(!cpu.contains("@"));
     assert!(cpu.contains("Xeon"));
 }
+
+#[test]
+fn stats_card_four_items_avoids_horizontal_overlap() {
+    use kurobe::config::pages::{CardKind, CardSpec, StatsCard, StatsItem};
+    use kurobe::render::widgets::draw_card;
+
+    let card = CardSpec {
+        h: 88,
+        title: Some(TextSpec::Plain("DISKS · NETWORK".to_string())),
+        kind: CardKind::Stats(StatsCard {
+            items: vec![
+                StatsItem {
+                    label: "Disk".to_string(),
+                    text: TextSpec::Plain("--°C".to_string()),
+                },
+                StatsItem {
+                    label: "Drives".to_string(),
+                    text: TextSpec::Plain("3".to_string()),
+                },
+                StatsItem {
+                    label: "IP".to_string(),
+                    text: TextSpec::Plain("192.168.0.123".to_string()),
+                },
+                StatsItem {
+                    label: "Nprocs".to_string(),
+                    text: TextSpec::Plain("2882".to_string()),
+                },
+            ],
+            footer: None,
+        }),
+    };
+    let theme = Theme::default();
+    let lookup = |_: &str| MetricValue::Unavailable;
+    let mut canvas = Canvas::new(260, 110, theme.colors.bg).unwrap();
+    draw_card(&mut canvas, &card, 8, 8, 232, 88, &lookup, &theme);
+    // Second row (y ~ 52..76) must contain pixels from IP and Nprocs in 2x2 grid.
+    assert!(region_has_non_background(&canvas, 16, 52, 120, 76));
+    assert!(region_has_non_background(&canvas, 124, 52, 230, 76));
+}
+
+#[test]
+fn main_card_draws_bar_tracks_when_metric_unavailable() {
+    use kurobe::config::pages::{CardKind, CardSpec, MainCard};
+    use kurobe::render::widgets::draw_card;
+
+    let card = CardSpec {
+        h: 92,
+        title: Some(TextSpec::Plain("GPU · nouveau".to_string())),
+        kind: CardKind::Main(MainCard {
+            big: Some(TextSpec::Plain("--%".to_string())),
+            mid: None,
+            right: Vec::new(),
+            bars: vec![
+                BarSpec {
+                    label: Some("GPU".to_string()),
+                    value: "gpu_load".to_string(),
+                    min: 0.0,
+                    max: MaxSpec::Fixed(100.0),
+                    color: "heat".to_string(),
+                },
+                BarSpec {
+                    label: Some("VRAM".to_string()),
+                    value: "gpu_vram_pct".to_string(),
+                    min: 0.0,
+                    max: MaxSpec::Fixed(100.0),
+                    color: "heat".to_string(),
+                },
+            ],
+        }),
+    };
+    let theme = Theme::default();
+    let lookup = |_: &str| MetricValue::Unavailable;
+    let mut canvas = Canvas::new(260, 110, theme.colors.bg).unwrap();
+    draw_card(&mut canvas, &card, 8, 8, 232, 92, &lookup, &theme);
+    // Bar track area at bottom right must contain border colour pixels.
+    let mut border_pixels = 0usize;
+    for y in 74..94u32 {
+        for x in 60..230u32 {
+            if canvas.get(x, y) == Some(theme.colors.border) {
+                border_pixels += 1;
+            }
+        }
+    }
+    assert!(border_pixels > 100);
+}
