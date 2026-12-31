@@ -132,7 +132,7 @@ The panel is always initialized in portrait orientation `0` at `320×480`, produ
 Connection sequence (`Display::connect`):
 
 1. If `needs_flood` is set, run the zero-byte recovery flood and flush.
-2. Reset input, send `HELLO` (`[69; 6]`), flush, wait `120 ms` (when delays are enabled), read up to 6 reply bytes with a `120 ms` timeout, and reset input. An empty or missing reply is allowed.
+2. Reset input, send `HELLO` (`[69; 6]`), flush, wait `120 ms` (when delays are enabled), read up to 6 reply bytes with a `120 ms` timeout, and reset input. The reply classifies the panel revision: empty → `Turing35`, `[1; 6]` → `UsbMonitor35`, `[2; 6]` → `UsbMonitor5`, `[3; 6]` → `UsbMonitor7`, otherwise `Unknown`.
 3. Send `SCREEN_ON`, flush, wait `50 ms`.
 4. Send the 16-byte `SET_ORIENTATION` packet in one contiguous write, flush, wait `50 ms`.
 5. Send `SET_BRIGHTNESS` for the desired percentage, flush, wait `50 ms`.
@@ -145,6 +145,7 @@ Bitmap updates transmit a 6-byte header followed immediately by raw RGB565 littl
 - Coordinates `(x, y, ex, ey)` are **inclusive**, where `ex = x + w - 1` and `ey = y + h - 1`.
 - Valid bounds require `w > 0`, `h > 0`, `x <= ex`, `y <= ey`, `x + w <= 320`, and `y + h <= 480`.
 - Expected payload length is `w * h * 2` bytes. Any mismatch returns `bitmap payload length mismatch: expected <expected>, got <got>`.
+- When delays are enabled (live daemon), the payload is written in slices of `max(w * 8, 256)` bytes (4 rows per write) to avoid saturating the USB-serial buffer.
 - `send_bitmap` does not flush automatically; callers flush once after writing a batch of blocks.
 - Maximum recommended block size (`display.max_block_px`) is **12,800 pixels** (`320×40` = 25,600 payload bytes + 6 header bytes). A full `320×480` frame splits into 12 blocks of `320×40`.
 
@@ -173,3 +174,11 @@ Any `SerialError` while connected or initializing immediately sets `connected = 
 ## Turing Rev C Support
 
 In addition to Rev A (`320×480`), the repository includes a separate Rev C driver (`kurobe/src/protocol_rev_c.rs`, `kurobe/src/display/rev_c.rs`) for 250-byte-framed Turing Rev C panels (`480×480`, `800×480`, and `1920×480`), using 249-byte chunks separated by `0x00` and no hardware flow control. Rev A remains the default profile (`turzx-rev-a`).
+
+Key Rev C framing and reliability rules:
+
+- **Boundary-safe `0xCC` (`UPDATE_BITMAP`) framing**: the `[0xEF, 0x69]` terminator is appended to the raw row payload *before* inserting `0x00` packet separators at every 249-byte boundary, preventing delimiter collisions.
+- **2D dirty-rectangle batching**: `diff_bgra_rects` extracts trimmed 2D dirty regions (`8×8` tiles, `16 px` merge gap) directly from the panel-sized BGRA buffer; `encode_update_rects` packs multiple regions into `0xCC` batches capped at `16,384` raw bytes.
+- **Automatic full-frame promotion**: if partial `0xCC` updates would exceed `40%` of a full `0xC8` frame or `24` batches — or on page switches and hot reloads (`critical = true`) — the driver sends a clean `0xC8` full frame instead.
+- **Direct RGBA8 crisp scaling**: the engine delivers the unrotated `480×320` RGBA8 `Canvas` directly to Rev C, which scales with nearest-neighbour sampling to preserve sharp bitmap text and full 24-bit colour.
+- **Status synchronization and idempotent power**: `RealSerialTransport::read_timeout` restores the default `2 s` timeout after every read, `wait_for_status` avoids unconditional tail sleeps, three consecutive silent `QUERY_STATUS` checks report `DisplayError::LinkLost`, and redundant `set_brightness`/`screen_on`/`screen_off` calls are skipped on the wire.
