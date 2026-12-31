@@ -68,6 +68,10 @@ impl<T: SerialTransport> Transmitter<T> {
         self.display.needs_flood()
     }
 
+    pub fn revision(&self) -> crate::protocol::RevARevision {
+        self.display.revision()
+    }
+
     pub fn submit_frame(&mut self, frame: Rgb565Frame, critical: bool) {
         self.desired = Some(frame);
         self.desired_critical = self.desired_critical || critical;

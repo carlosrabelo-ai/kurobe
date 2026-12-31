@@ -360,3 +360,18 @@ fn serial_transport_default_bytes_to_read_is_zero() {
     let (mut mock, _state) = MockTransport::new();
     assert_eq!(mock.bytes_to_read().unwrap(), 0);
 }
+
+#[test]
+fn send_bitmap_chunks_payload_when_delays_enabled() {
+    let (mock, state) = MockTransport::new();
+    let mut display = Display::new(mock, DisplayConfig::default(), false);
+    display.connect(50).unwrap();
+    state.borrow_mut().writes.clear();
+    let payload = vec![0x5Au8; 100 * 10 * 2]; // 100x10 px = 2000 bytes; chunk = 100*8 = 800 bytes
+    assert_eq!(display.send_bitmap(0, 0, 100, 10, &payload).unwrap(), 2000);
+    let writes = &state.borrow().writes;
+    assert_eq!(writes.len(), 4); // 6-byte header + 800 + 800 + 400
+    assert_eq!(writes[1].len(), 800);
+    assert_eq!(writes[2].len(), 800);
+    assert_eq!(writes[3].len(), 400);
+}

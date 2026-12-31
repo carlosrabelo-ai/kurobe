@@ -8,9 +8,9 @@ use std::time::{Duration, Instant};
 
 use crate::protocol::{
     CLEAR, DEFAULT_WRITE_STALL_TIMEOUT, FLOOD_BYTES, FLOOD_CHUNK, HELLO_DELAY, INIT_STEP_DELAY,
-    PANEL_H, PANEL_ORIENTATION, PANEL_W, ProtocolError, RESET, SCREEN_OFF, SCREEN_ON,
-    command_packet, encode_bitmap_header, encode_orientation, encode_set_brightness_percent,
-    hello_packet, validate_bitmap_region,
+    PANEL_H, PANEL_ORIENTATION, PANEL_W, ProtocolError, RESET, RevARevision, SCREEN_OFF, SCREEN_ON,
+    classify_hello_reply, command_packet, encode_bitmap_header, encode_orientation,
+    encode_set_brightness_percent, hello_packet, validate_bitmap_region,
 };
 use transport::{SerialError, SerialTransport};
 
@@ -55,6 +55,7 @@ pub struct Display<T: SerialTransport> {
     config: DisplayConfig,
     connected: bool,
     needs_flood: bool,
+    revision: RevARevision,
 }
 
 impl<T: SerialTransport> Display<T> {
@@ -64,6 +65,7 @@ impl<T: SerialTransport> Display<T> {
             config,
             connected: false,
             needs_flood,
+            revision: RevARevision::Unknown,
         }
     }
 
@@ -73,6 +75,10 @@ impl<T: SerialTransport> Display<T> {
 
     pub fn needs_flood(&self) -> bool {
         self.needs_flood
+    }
+
+    pub fn revision(&self) -> RevARevision {
+        self.revision
     }
 
     fn mark_link_lost(&mut self, error: SerialError) -> DisplayError {
@@ -142,6 +148,7 @@ impl<T: SerialTransport> Display<T> {
         }
 
         let reply = self.send_hello()?;
+        self.revision = classify_hello_reply(&reply);
 
         self.send_command(SCREEN_ON)?;
         if self.config.delays {
@@ -254,7 +261,14 @@ impl<T: SerialTransport> Display<T> {
         }
         let header = encode_bitmap_header(x, y, ex, ey).map_err(DisplayError::Protocol)?;
         self.write_all(&header)?;
-        self.write_all(payload)?;
+        if self.config.delays {
+            let chunk_size = (usize::from(w) * 8).max(256);
+            for chunk in payload.chunks(chunk_size) {
+                self.write_all(chunk)?;
+            }
+        } else {
+            self.write_all(payload)?;
+        }
         Ok(payload.len())
     }
 

@@ -211,3 +211,35 @@ pub fn encode_bitmap_header(x: u16, y: u16, ex: u16, ey: u16) -> Result<[u8; 6],
         ey,
     })
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RevARevision {
+    Turing35,
+    UsbMonitor35,
+    UsbMonitor5,
+    UsbMonitor7,
+    Unknown,
+}
+
+impl std::fmt::Display for RevARevision {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let name = match self {
+            Self::Turing35 => "turing-3.5",
+            Self::UsbMonitor35 => "usbmonitor-3.5",
+            Self::UsbMonitor5 => "usbmonitor-5",
+            Self::UsbMonitor7 => "usbmonitor-7",
+            Self::Unknown => "unknown",
+        };
+        f.write_str(name)
+    }
+}
+
+pub fn classify_hello_reply(reply: &[u8]) -> RevARevision {
+    match reply {
+        [] => RevARevision::Turing35,
+        [1, 1, 1, 1, 1, 1] => RevARevision::UsbMonitor35,
+        [2, 2, 2, 2, 2, 2] => RevARevision::UsbMonitor5,
+        [3, 3, 3, 3, 3, 3] => RevARevision::UsbMonitor7,
+        _ => RevARevision::Unknown,
+    }
+}

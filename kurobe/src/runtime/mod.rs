@@ -175,11 +175,12 @@ impl SerialSession {
         );
         match Transmitter::connect(display, self.brightness_percent) {
             Ok(transmitter) => {
+                let revision = transmitter.revision();
                 self.backend = Some(ActiveBackend::RevA(transmitter));
                 self.needs_flood = false;
                 self.waiting_printed = false;
                 eprintln!(
-                    "kurobe: display: connected on {} (turzx-rev-a)",
+                    "kurobe: display: connected on {} (turzx-rev-a, {revision})",
                     port.path.display()
                 );
                 true

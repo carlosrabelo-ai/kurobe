@@ -1,8 +1,8 @@
 use kurobe::protocol::{
     CLEAR, DISPLAY_BITMAP, Header, PANEL_H, PANEL_ORIENTATION, PANEL_W, ProtocolError, RESET,
-    SCREEN_OFF, SCREEN_ON, SET_BRIGHTNESS, brightness_raw, command_packet, decode_header,
-    encode_bitmap_header, encode_header, encode_orientation, encode_set_brightness_percent,
-    encode_set_brightness_raw, hello_packet, validate_bitmap_region,
+    RevARevision, SCREEN_OFF, SCREEN_ON, SET_BRIGHTNESS, brightness_raw, classify_hello_reply,
+    command_packet, decode_header, encode_bitmap_header, encode_header, encode_orientation,
+    encode_set_brightness_percent, encode_set_brightness_raw, hello_packet, validate_bitmap_region,
 };
 
 #[test]
@@ -276,4 +276,14 @@ fn bitmap_region_and_header_validation() {
         error.to_string(),
         "bitmap region is empty: x0=5 y0=6 x1=9 y1=5"
     );
+}
+
+#[test]
+fn classify_hello_reply_revisions() {
+    assert_eq!(classify_hello_reply(&[]), RevARevision::Turing35);
+    assert_eq!(classify_hello_reply(&[1; 6]), RevARevision::UsbMonitor35);
+    assert_eq!(classify_hello_reply(&[2; 6]), RevARevision::UsbMonitor5);
+    assert_eq!(classify_hello_reply(&[3; 6]), RevARevision::UsbMonitor7);
+    assert_eq!(classify_hello_reply(&[9; 6]), RevARevision::Unknown);
+    assert_eq!(classify_hello_reply(&[1, 1, 1]), RevARevision::Unknown);
 }
