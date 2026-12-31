@@ -282,7 +282,9 @@ mod platform {
     use crossbeam_channel::Sender;
     use eframe::egui;
     use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
-    use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
+    use tray_icon::{
+        Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
+    };
 
     use super::{TrayState, send_action};
     use crate::panel::PanelAction;
@@ -396,10 +398,7 @@ mod platform {
 
         pub fn refresh(&self, state: TrayState) {
             let text = if state.daemon_running {
-                format!(
-                    "kurobe — {} · {}%",
-                    state.display_label, state.brightness
-                )
+                format!("kurobe — {} · {}%", state.display_label, state.brightness)
             } else {
                 "kurobe — Daemon parado".to_string()
             };
