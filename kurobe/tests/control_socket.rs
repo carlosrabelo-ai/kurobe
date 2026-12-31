@@ -8,9 +8,9 @@ use std::time::Duration;
 use crossbeam_channel::unbounded;
 use kurobe::runtime::channels::{ControlCommand, ControlRequest, latest_channel};
 use kurobe::runtime::control::{
-    ControlEndpoint, format_control_addr, format_control_response, parse_control_addr,
-    parse_control_request, prefix_windows_request, resolve_control_endpoint, spawn_control_server,
-    strip_windows_token,
+    ControlEndpoint, DaemonStatus, format_control_addr, format_control_response,
+    parse_control_addr, parse_control_request, prefix_windows_request, resolve_control_endpoint,
+    spawn_control_server, strip_windows_token,
 };
 
 #[test]
@@ -71,6 +71,62 @@ fn parse_control_request_cases() {
         parse_control_request(""),
         Err("invalid command".to_string())
     );
+}
+
+#[test]
+fn parse_control_request_extended_commands() {
+    assert_eq!(parse_control_request("on"), Ok(ControlCommand::On));
+    assert_eq!(
+        parse_control_request("on extra"),
+        Err("invalid command".to_string())
+    );
+    assert_eq!(
+        parse_control_request("theme nebula"),
+        Ok(ControlCommand::Theme("nebula".to_string()))
+    );
+    assert_eq!(
+        parse_control_request("theme"),
+        Err("invalid command".to_string())
+    );
+    assert_eq!(
+        parse_control_request("theme a b"),
+        Err("invalid command".to_string())
+    );
+    assert_eq!(parse_control_request("status"), Ok(ControlCommand::Status));
+    assert_eq!(
+        parse_control_request("status extra"),
+        Err("invalid command".to_string())
+    );
+    assert_eq!(
+        parse_control_request("snapshot"),
+        Ok(ControlCommand::Snapshot)
+    );
+    assert_eq!(
+        parse_control_request("snapshot extra"),
+        Err("invalid command".to_string())
+    );
+}
+
+#[test]
+fn daemon_status_json_roundtrip() {
+    let status = DaemonStatus {
+        page: Some("overview".to_string()),
+        pages: vec!["overview".to_string(), "cpu".to_string()],
+        brightness: 80,
+        panel_on: true,
+        theme: "nebula".to_string(),
+        themes: vec![
+            "default".to_string(),
+            "nebula".to_string(),
+            "ember".to_string(),
+        ],
+        display_connected: true,
+        display_model: Some("turzx-rev-c 800x480".to_string()),
+        display_port: Some("/dev/ttyACM0".to_string()),
+    };
+    let json = serde_json::to_string(&status).expect("serialize DaemonStatus");
+    let decoded: DaemonStatus = serde_json::from_str(&json).expect("deserialize DaemonStatus");
+    assert_eq!(decoded, status);
 }
 
 #[test]

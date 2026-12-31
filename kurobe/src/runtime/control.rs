@@ -8,8 +8,22 @@ use std::thread;
 use std::time::Duration;
 
 use crossbeam_channel::{Sender, bounded};
+use serde::{Deserialize, Serialize};
 
 use crate::runtime::channels::{ControlCommand, ControlRequest};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DaemonStatus {
+    pub page: Option<String>,
+    pub pages: Vec<String>,
+    pub brightness: u8,
+    pub panel_on: bool,
+    pub theme: String,
+    pub themes: Vec<String>,
+    pub display_connected: bool,
+    pub display_model: Option<String>,
+    pub display_port: Option<String>,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ControlEndpoint {
@@ -102,6 +116,30 @@ pub fn parse_control_request(line: &str) -> Result<ControlCommand, String> {
                 return Err("invalid command".to_string());
             }
             Ok(ControlCommand::Off)
+        }
+        "on" => {
+            if tokens.len() != 1 {
+                return Err("invalid command".to_string());
+            }
+            Ok(ControlCommand::On)
+        }
+        "theme" => {
+            if tokens.len() != 2 {
+                return Err("invalid command".to_string());
+            }
+            Ok(ControlCommand::Theme(tokens[1].to_string()))
+        }
+        "status" => {
+            if tokens.len() != 1 {
+                return Err("invalid command".to_string());
+            }
+            Ok(ControlCommand::Status)
+        }
+        "snapshot" => {
+            if tokens.len() != 1 {
+                return Err("invalid command".to_string());
+            }
+            Ok(ControlCommand::Snapshot)
         }
         other => Err(format!("unknown command: {other}")),
     }

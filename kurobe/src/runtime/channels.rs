@@ -122,6 +122,10 @@ pub enum ControlCommand {
     Brightness(u8),
     Page(String),
     Off,
+    On,
+    Theme(String),
+    Status,
+    Snapshot,
 }
 
 #[derive(Debug, Clone)]
