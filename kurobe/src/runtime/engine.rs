@@ -11,7 +11,7 @@ use crate::gfx::rotate::Rotation;
 use crate::render::alert::AlertTinter;
 use crate::render::pages::{ImageCache, render_page};
 use crate::render::theme::Theme;
-use crate::runtime::away::{AwayReason, away_frame};
+use crate::runtime::away::{AwayReason, away_frame, render_away};
 use crate::runtime::channels::{
     ControlCommand, ControlRequest, FrameJob, IoCommand, LatestReceiver, LatestSender, RenderEvent,
 };
@@ -137,6 +137,10 @@ impl Engine {
     }
 
     fn render_current(&mut self) {
+        self.render_current_with_critical(false);
+    }
+
+    fn render_current_with_critical(&mut self, critical: bool) {
         self.next_refresh =
             Instant::now() + Duration::from_secs_f64(self.config.refresh_s.max(0.05));
         if self.pages.pages.is_empty() {
@@ -186,7 +190,8 @@ impl Engine {
         let frame = Rgb565Frame::from_canvas(&canvas, rotation);
         self.frame_tx.send(FrameJob {
             frame,
-            critical: false,
+            canvas: Some(canvas),
+            critical,
             cfg: tx_config(&self.config),
         });
         self.last_snapshot = snapshot;
@@ -200,20 +205,20 @@ impl Engine {
         }
         let rotation =
             Rotation::from_degrees(self.config.display.rotate).unwrap_or(Rotation::Deg90);
-        if let Some(frame) = away_frame(
+        let canvas = render_away(
             &self.config.away,
             reason,
             &self.theme,
             &self.config.layout,
-            rotation,
             &mut self.images,
-        ) {
-            self.frame_tx.send(FrameJob {
-                frame,
-                critical: true,
-                cfg: tx_config(&self.config),
-            });
-        }
+        );
+        let frame = Rgb565Frame::from_canvas(&canvas, rotation);
+        self.frame_tx.send(FrameJob {
+            frame,
+            canvas: Some(canvas),
+            critical: true,
+            cfg: tx_config(&self.config),
+        });
     }
 
     fn handle_render_event(&mut self, event: RenderEvent) -> bool {
@@ -355,7 +360,7 @@ impl Engine {
         ) {
             self.send_power(commands);
         }
-        self.render_current();
+        self.render_current_with_critical(true);
         Ok(format!("page {resolved}"))
     }
 
@@ -386,6 +391,6 @@ impl Engine {
         if outcome.device_changed {
             let _ = self.io_tx.send(IoCommand::Reconnect);
         }
-        self.render_current();
+        self.render_current_with_critical(true);
     }
 }

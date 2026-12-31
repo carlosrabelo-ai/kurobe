@@ -210,6 +210,7 @@ fn io_worker_submits_latest_frame_and_cycles() {
     let (control_tx, control_rx) = unbounded::<IoCommand>();
     let job1 = FrameJob {
         frame: tiny_frame(1),
+        canvas: None,
         critical: false,
         cfg: TxConfig {
             budget_bytes: 111,
@@ -218,6 +219,7 @@ fn io_worker_submits_latest_frame_and_cycles() {
     };
     let job2 = FrameJob {
         frame: tiny_frame(2),
+        canvas: None,
         critical: true,
         cfg: TxConfig {
             budget_bytes: 222,
@@ -303,6 +305,7 @@ fn io_worker_control_commands_and_link_loss_backoff() {
     let submits_before = state.lock().unwrap().frame_submits.len();
     frames.send(FrameJob {
         frame: tiny_frame(3),
+        canvas: None,
         critical: false,
         cfg: TxConfig::default(),
     });
@@ -320,6 +323,7 @@ fn io_worker_control_commands_and_link_loss_backoff() {
 
     frames.send(FrameJob {
         frame: tiny_frame(4),
+        canvas: None,
         critical: false,
         cfg: TxConfig::default(),
     });

@@ -2,6 +2,7 @@ use std::sync::{Arc, Mutex};
 
 use crossbeam_channel::{Receiver, Sender, bounded};
 
+use crate::gfx::canvas::Canvas;
 use crate::gfx::rgb565::Rgb565Frame;
 use crate::runtime::away::AwayReason;
 use crate::tx::scheduler::TxConfig;
@@ -58,6 +59,7 @@ impl<T> LatestReceiver<T> {
 #[derive(Debug, Clone, PartialEq)]
 pub struct FrameJob {
     pub frame: Rgb565Frame,
+    pub canvas: Option<Canvas>,
     pub critical: bool,
     pub cfg: TxConfig,
 }

@@ -75,6 +75,9 @@ pub trait DisplaySession: Send {
     fn is_connected(&self) -> bool;
     fn needs_flood(&self) -> bool;
     fn submit_frame(&mut self, frame: Rgb565Frame, critical: bool);
+    fn submit_job(&mut self, job: FrameJob) {
+        self.submit_frame(job.frame, job.critical);
+    }
     fn invalidate(&mut self);
     fn run_cycle(&mut self, cfg: &TxConfig) -> Result<TxStats, TransmitError>;
     fn set_brightness(&mut self, percent: u8) -> Result<(), DisplayError>;
@@ -365,6 +368,22 @@ impl DisplaySession for SerialSession {
         match self.backend.as_mut() {
             Some(ActiveBackend::RevA(transmitter)) => transmitter.submit_frame(frame, critical),
             Some(ActiveBackend::RevC(display)) => display.submit_frame(frame, critical),
+            None => {}
+        }
+    }
+
+    fn submit_job(&mut self, job: FrameJob) {
+        match self.backend.as_mut() {
+            Some(ActiveBackend::RevA(transmitter)) => {
+                transmitter.submit_frame(job.frame, job.critical)
+            }
+            Some(ActiveBackend::RevC(display)) => {
+                if let Some(canvas) = job.canvas.as_ref() {
+                    display.submit_canvas(canvas, job.critical);
+                } else {
+                    display.submit_frame(job.frame, job.critical);
+                }
+            }
             None => {}
         }
     }
@@ -673,8 +692,9 @@ impl IoWorker {
                     if let Some(job) = self.frames.take()
                         && self.connected
                     {
-                        self.session.submit_frame(job.frame, job.critical);
-                        match self.session.run_cycle(&job.cfg) {
+                        let cfg = job.cfg.clone();
+                        self.session.submit_job(job);
+                        match self.session.run_cycle(&cfg) {
                             Ok(_) => {}
                             Err(TransmitError::Display(_)) => self.mark_link_lost(),
                             Err(TransmitError::Diff(error)) => {
