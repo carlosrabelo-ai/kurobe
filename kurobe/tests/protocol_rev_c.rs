@@ -7,13 +7,15 @@ use kurobe::display::device::{PortInfo, discover_rev_c_ports};
 use kurobe::display::rev_c::{RevCDisplay, rgb565_portrait_to_rev_c_bgra};
 use kurobe::display::transport::{SerialError, SerialTransport};
 use kurobe::gfx::canvas::{Canvas, Rgba};
+use kurobe::gfx::diff::Rect;
 use kurobe::gfx::rgb565::Rgb565Frame;
 use kurobe::gfx::rotate::Rotation;
 use kurobe::protocol_rev_c::{
-    REV_C_PACKET_SIZE, RevCModel, encode_display_bitmap_header, encode_full_image_payload,
-    encode_hello, encode_options, encode_pre_update_bitmap, encode_query_status, encode_screen_off,
-    encode_screen_on, encode_set_brightness, encode_start_display_bitmap, encode_stop_media,
-    encode_stop_video, encode_update_band,
+    MAX_REV_C_UPDATE_RAW_BYTES, REV_C_PACKET_SIZE, RevCModel, encode_display_bitmap_header,
+    encode_full_image_payload, encode_hello, encode_options, encode_pre_update_bitmap,
+    encode_query_status, encode_screen_off, encode_screen_on, encode_set_brightness,
+    encode_start_display_bitmap, encode_stop_media, encode_stop_video, encode_update_band,
+    encode_update_rects, finalize_update_packet,
 };
 
 #[test]
@@ -96,10 +98,37 @@ fn rev_c_full_image_and_update_band_framing() {
         7
     );
     assert_eq!(data21.len() % REV_C_PACKET_SIZE, 0);
-    let expected_chunks_21 = expected_raw_len_21.div_ceil(249);
+    let expected_chunks_21 = expected_size_21 as usize / 249
+        + usize::from(!(expected_size_21 as usize).is_multiple_of(249));
     let payload_end_21 = expected_raw_len_21 + (expected_chunks_21 - 1);
     assert_eq!(&data21[payload_end_21..payload_end_21 + 2], &[0xEF, 0x69]);
     assert_eq!(data21[249], 0x00);
+
+    // Boundary safety: separator positions (every 250th byte before the end) are always 0x00.
+    for len in (247..=253).chain(496..=502) {
+        let raw = vec![0xAAu8; len];
+        let (hdr, data) = finalize_update_packet(raw, 42);
+        assert_eq!(
+            u32::from_be_bytes([0, hdr[4], hdr[5], hdr[6]]),
+            (len + 2) as u32
+        );
+        assert_eq!(data.len() % REV_C_PACKET_SIZE, 0);
+        let unframed: Vec<u8> = data
+            .chunks(REV_C_PACKET_SIZE)
+            .enumerate()
+            .flat_map(|(idx, chunk)| {
+                let is_last = (idx + 1) * REV_C_PACKET_SIZE == data.len();
+                if !is_last {
+                    assert_eq!(chunk[249], 0x00, "separator collided for len={len}");
+                    &chunk[..249]
+                } else {
+                    chunk
+                }
+            })
+            .copied()
+            .collect();
+        assert_eq!(&unframed[len..len + 2], &[0xEF, 0x69]);
+    }
 
     let panel_bgra_5 = vec![0x33u8; 800 * 480 * 4];
     let (hdr5, _data5) = encode_update_band(RevCModel::Inch5, 92, 0, 1, &panel_bgra_5, 1);
@@ -122,6 +151,65 @@ fn rev_c_full_image_and_update_band_framing() {
         Some(RevCModel::Inch88)
     );
     assert_eq!(RevCModel::from_hello_id("unknown"), None);
+}
+
+#[test]
+fn rev_c_encode_update_rects_batches_and_splits() {
+    let panel_bgra = vec![0x44u8; 800 * 480 * 4];
+    let rects = vec![
+        Rect {
+            x: 10,
+            y: 5,
+            w: 4,
+            h: 2,
+        },
+        Rect {
+            x: 300,
+            y: 120,
+            w: 3,
+            h: 1,
+        },
+    ];
+    let batches = encode_update_rects(RevCModel::Inch5, 88, &rects, &panel_bgra, 9);
+    assert_eq!(batches.len(), 1);
+    let (hdr, data) = &batches[0];
+    let expected_raw_len = (5 + 4 * 3) * 2 + (5 + 3 * 3);
+    assert_eq!(
+        u32::from_be_bytes([0, hdr[4], hdr[5], hdr[6]]),
+        (expected_raw_len + 2) as u32
+    );
+    assert_eq!(u32::from_be_bytes([hdr[10], hdr[11], hdr[12], hdr[13]]), 9);
+    let first_offset = u32::from_be_bytes([0, data[0], data[1], data[2]]);
+    let first_w = u16::from_be_bytes([data[3], data[4]]);
+    assert_eq!(first_offset, 5 * 800 + 10);
+    assert_eq!(first_w, 4);
+    let third_row_pos = (5 + 4 * 3) * 2;
+    let third_offset = u32::from_be_bytes([
+        0,
+        data[third_row_pos],
+        data[third_row_pos + 1],
+        data[third_row_pos + 2],
+    ]);
+    let third_w = u16::from_be_bytes([data[third_row_pos + 3], data[third_row_pos + 4]]);
+    assert_eq!(third_offset, 120 * 800 + 300);
+    assert_eq!(third_w, 3);
+
+    let big_rect = [Rect {
+        x: 0,
+        y: 0,
+        w: 800,
+        h: 20,
+    }];
+    let split = encode_update_rects(RevCModel::Inch5, 88, &big_rect, &panel_bgra, 10);
+    assert!(split.len() > 1);
+    for (idx, (header, _)) in split.iter().enumerate() {
+        let size = u32::from_be_bytes([0, header[4], header[5], header[6]]) as usize;
+        assert!(size - 2 <= MAX_REV_C_UPDATE_RAW_BYTES);
+        assert_eq!(
+            u32::from_be_bytes([header[10], header[11], header[12], header[13]]),
+            10 + idx as u32
+        );
+    }
 }
 
 #[test]

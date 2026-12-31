@@ -1,6 +1,9 @@
+use crate::gfx::diff::Rect;
+
 pub const REV_C_PACKET_SIZE: usize = 250;
 pub const REV_C_DATA_CHUNK: usize = 249;
 pub const REV_C_DEFAULT_ROM_VERSION: u16 = 87;
+pub const MAX_REV_C_UPDATE_RAW_BYTES: usize = 16_384;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RevCModel {
@@ -153,6 +156,97 @@ pub fn encode_full_image_payload(bgra: &[u8]) -> Vec<u8> {
     pad_packet(&framed, 0x00)
 }
 
+pub fn finalize_update_packet(mut raw: Vec<u8>, count: u32) -> (Vec<u8>, Vec<u8>) {
+    let image_size = (raw.len() + 2) as u32;
+    let size_be = image_size.to_be_bytes();
+    let count_be = count.to_be_bytes();
+    let header = pad_packet(
+        &[
+            0xCC,
+            0xEF,
+            0x69,
+            0x00,
+            size_be[1],
+            size_be[2],
+            size_be[3],
+            0x00,
+            0x00,
+            0x00,
+            count_be[0],
+            count_be[1],
+            count_be[2],
+            count_be[3],
+        ],
+        0x00,
+    );
+
+    raw.extend_from_slice(&[0xEF, 0x69]);
+    let payload = if raw.len() > REV_C_DATA_CHUNK {
+        chunk_249_with_zero(&raw)
+    } else {
+        raw
+    };
+    let data = pad_packet(&payload, 0x00);
+    (header, data)
+}
+
+pub fn encode_update_rects(
+    model: RevCModel,
+    rom_version: u16,
+    rects: &[Rect],
+    bgra_full: &[u8],
+    start_count: u32,
+) -> Vec<(Vec<u8>, Vec<u8>)> {
+    let width = usize::from(model.width());
+    let height = usize::from(model.height());
+    let use_bgra = model != RevCModel::Inch21 && rom_version > 88;
+    let bpp = if use_bgra { 4 } else { 3 };
+    let mut batches = Vec::new();
+    let mut current_raw = Vec::new();
+    let mut count = start_count;
+
+    for rect in rects {
+        if rect.w == 0 || rect.h == 0 {
+            continue;
+        }
+        let x0 = (rect.x as usize).min(width);
+        let y0 = (rect.y as usize).min(height);
+        let x1 = ((rect.x + rect.w) as usize).min(width);
+        let y1 = ((rect.y + rect.h) as usize).min(height);
+        if x1 <= x0 || y1 <= y0 {
+            continue;
+        }
+        let span_w = x1 - x0;
+        let row_len = 5 + span_w * bpp;
+        for y in y0..y1 {
+            if !current_raw.is_empty() && current_raw.len() + row_len > MAX_REV_C_UPDATE_RAW_BYTES {
+                batches.push(finalize_update_packet(current_raw, count));
+                count = count.wrapping_add(1);
+                current_raw = Vec::new();
+            }
+            let offset = (y * width + x0) as u32;
+            let offset_be = offset.to_be_bytes();
+            current_raw.extend_from_slice(&offset_be[1..4]);
+            current_raw.extend_from_slice(&(span_w as u16).to_be_bytes());
+            let row_start = (y * width + x0) * 4;
+            for x in 0..span_w {
+                let px = row_start + x * 4;
+                current_raw.push(bgra_full[px]);
+                current_raw.push(bgra_full[px + 1]);
+                current_raw.push(bgra_full[px + 2]);
+                if use_bgra {
+                    current_raw.push(bgra_full[px + 3]);
+                }
+            }
+        }
+    }
+
+    if !current_raw.is_empty() {
+        batches.push(finalize_update_packet(current_raw, count));
+    }
+    batches
+}
+
 pub fn encode_update_band(
     model: RevCModel,
     rom_version: u16,
@@ -183,37 +277,7 @@ pub fn encode_update_band(
         }
     }
 
-    let image_size = (raw.len() + 2) as u32;
-    let size_be = image_size.to_be_bytes();
-    let count_be = count.to_be_bytes();
-    let header = pad_packet(
-        &[
-            0xCC,
-            0xEF,
-            0x69,
-            0x00,
-            size_be[1],
-            size_be[2],
-            size_be[3],
-            0x00,
-            0x00,
-            0x00,
-            count_be[0],
-            count_be[1],
-            count_be[2],
-            count_be[3],
-        ],
-        0x00,
-    );
-
-    let mut payload = if raw.len() > REV_C_PACKET_SIZE {
-        chunk_249_with_zero(&raw)
-    } else {
-        raw
-    };
-    payload.extend_from_slice(&[0xEF, 0x69]);
-    let data = pad_packet(&payload, 0x00);
-    (header, data)
+    finalize_update_packet(raw, count)
 }
 
 pub fn parse_hello_response(bytes: &[u8]) -> Option<(String, u16)> {
