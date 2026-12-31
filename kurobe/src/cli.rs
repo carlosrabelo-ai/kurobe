@@ -1,6 +1,7 @@
-use clap::{Args, Parser, Subcommand};
 use std::fs;
 use std::path::{Path, PathBuf};
+
+use clap::{Args, Parser, Subcommand};
 
 use crate::config::load::load_config_file;
 use crate::config::model::Config;
@@ -11,6 +12,7 @@ use crate::gfx::rotate::Rotation;
 use crate::render::alert::AlertTinter;
 use crate::render::pages::{ImageCache, render_page};
 use crate::render::theme::load_theme;
+use crate::runtime::run_daemon;
 use crate::sensors::Snapshot;
 use crate::sensors::mock::mock_snapshot;
 
@@ -28,7 +30,7 @@ pub struct Cli {
     pub state_dir: Option<PathBuf>,
     #[arg(long, global = true)]
     pub runtime_dir: Option<PathBuf>,
-    #[arg(long, global = true)]
+    #[arg(short, long, global = true)]
     pub verbose: bool,
     #[command(subcommand)]
     pub command: Command,
@@ -37,6 +39,7 @@ pub struct Cli {
 #[derive(Subcommand, Debug)]
 pub enum Command {
     Preview(PreviewArgs),
+    Run,
 }
 
 #[derive(Args, Debug)]
@@ -73,6 +76,57 @@ fn resolve_config_dir(cli: &Cli) -> PathBuf {
         }
     }
     PathBuf::from("kurobe")
+}
+
+fn resolve_state_dir(cli: &Cli) -> PathBuf {
+    if let Some(dir) = &cli.state_dir {
+        return dir.clone();
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(xdg) = std::env::var("XDG_STATE_HOME")
+            && !xdg.is_empty()
+        {
+            return PathBuf::from(xdg).join("kurobe");
+        }
+        if let Ok(home) = std::env::var("HOME") {
+            return PathBuf::from(home)
+                .join(".local")
+                .join("state")
+                .join("kurobe");
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(local) = std::env::var("LOCALAPPDATA") {
+            return PathBuf::from(local).join("kurobe");
+        }
+    }
+    PathBuf::from("kurobe-state")
+}
+
+fn resolve_runtime_dir(cli: &Cli) -> PathBuf {
+    if let Some(dir) = &cli.runtime_dir {
+        return dir.clone();
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(xdg) = std::env::var("XDG_RUNTIME_DIR")
+            && !xdg.is_empty()
+        {
+            return PathBuf::from(xdg).join("kurobe");
+        }
+        let uid = rustix::process::getuid().as_raw();
+        return PathBuf::from(format!("/tmp/kurobe-{uid}"));
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(local) = std::env::var("LOCALAPPDATA") {
+            return PathBuf::from(local).join("kurobe").join("run");
+        }
+    }
+    #[allow(unreachable_code)]
+    PathBuf::from("kurobe-run")
 }
 
 fn preview_snapshot(config: &Config, mock: bool) -> Snapshot {
@@ -119,6 +173,12 @@ fn write_png_error(path: &Path, cause: &str) {
 pub fn run(cli: &Cli) -> i32 {
     match &cli.command {
         Command::Preview(args) => run_preview(cli, args),
+        Command::Run => run_daemon(
+            resolve_config_dir(cli),
+            resolve_state_dir(cli),
+            resolve_runtime_dir(cli),
+            cli.verbose,
+        ),
     }
 }
 
