@@ -83,7 +83,7 @@ Control commands never touch the display directly; they connect to the local dae
 
 Exit codes: `0` on success, `1` on runtime or daemon errors (such as daemon not running or server `ERR` response), and `2` on usage or argument validation errors.
 
-On Linux, an example systemd user unit is provided in [contrib/systemd/kurobe.service](contrib/systemd/kurobe.service) (set `ExecStart=/usr/bin/kurobe run` if installed via `.deb`). See `docs/CLI.md` and `docs/CONFIGURATION.md` for full details.
+On Linux, an example systemd user unit is provided in [contrib/systemd/kurobe.service](contrib/systemd/kurobe.service) (set `ExecStart=/usr/bin/kurobe run` if installed via `.deb`). See `docs/CLI.md` and [docs/CONFIGURATION.md](docs/CONFIGURATION.md) for full details.
 
 ## Configuration
 
@@ -121,7 +121,7 @@ theme:
 hot_reload: true
 ```
 
-When `hot_reload` is enabled, edits to `config.yaml`, `pages.yaml`, `themes/*.yaml`, and PNG assets reload after a 200 ms debounce. Invalid YAML keeps the previous configuration with warnings on stderr, and missing files fall back to built-in defaults. See `docs/CONFIGURATION.md` and `docs/THEMING.md` for the complete schema, page definitions, presets, and alert tint rules.
+When `hot_reload` is enabled, edits to `config.yaml`, `pages.yaml`, `themes/*.yaml`, and PNG assets reload after a 200 ms debounce. Invalid YAML keeps the previous configuration with warnings on stderr, and missing files fall back to built-in defaults. See [docs/CONFIGURATION.md](docs/CONFIGURATION.md) and `docs/THEMING.md` for the complete schema, page definitions, presets, and alert tint rules.
 
 ## Project Layout
 

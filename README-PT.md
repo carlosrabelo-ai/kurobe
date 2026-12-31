@@ -83,7 +83,7 @@ Os comandos de controle nunca acessam o display diretamente; eles se conectam ao
 
 Códigos de saída: `0` em sucesso, `1` em erros de execução ou do daemon (como daemon inativo ou resposta `ERR` do servidor) e `2` em erros de uso ou validação de argumentos.
 
-No Linux, uma unidade systemd de usuário de exemplo está em [contrib/systemd/kurobe.service](contrib/systemd/kurobe.service) (altere para `ExecStart=/usr/bin/kurobe run` quando instalado via `.deb`). Consulte `docs/CLI.md` e `docs/CONFIGURATION.md` para detalhes completos.
+No Linux, uma unidade systemd de usuário de exemplo está em [contrib/systemd/kurobe.service](contrib/systemd/kurobe.service) (altere para `ExecStart=/usr/bin/kurobe run` quando instalado via `.deb`). Consulte `docs/CLI.md` e [docs/CONFIGURATION.md](docs/CONFIGURATION.md) para detalhes completos.
 
 ## Configuração
 
@@ -121,7 +121,7 @@ theme:
 hot_reload: true
 ```
 
-Quando `hot_reload` está ativado, edições em `config.yaml`, `pages.yaml`, `themes/*.yaml` e assets PNG são recarregadas após um debounce de 200 ms. YAML inválido mantém a configuração anterior com avisos em stderr, e arquivos ausentes usam os padrões embutidos. Consulte `docs/CONFIGURATION.md` e `docs/THEMING.md` para o esquema completo, definição de páginas, presets e regras de alert tint.
+Quando `hot_reload` está ativado, edições em `config.yaml`, `pages.yaml`, `themes/*.yaml` e assets PNG são recarregadas após um debounce de 200 ms. YAML inválido mantém a configuração anterior com avisos em stderr, e arquivos ausentes usam os padrões embutidos. Consulte [docs/CONFIGURATION.md](docs/CONFIGURATION.md) e `docs/THEMING.md` para o esquema completo, definição de páginas, presets e regras de alert tint.
 
 ## Estrutura do Projeto
 
