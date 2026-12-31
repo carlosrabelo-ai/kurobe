@@ -1,9 +1,11 @@
+use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crossbeam_channel::{Receiver, Sender, after, bounded, select};
 
 use crate::config::model::Config;
 use crate::config::pages::Pages;
+use crate::config::validate::enforce_panel_rotation;
 use crate::gfx::rgb565::Rgb565Frame;
 use crate::gfx::rotate::Rotation;
 use crate::render::alert::AlertTinter;
@@ -13,14 +15,18 @@ use crate::runtime::away::{AwayReason, away_frame};
 use crate::runtime::channels::{
     ControlCommand, ControlRequest, FrameJob, IoCommand, LatestReceiver, LatestSender, RenderEvent,
 };
-use crate::runtime::schedule::{PowerCommand, PowerController, PowerInput, current_time_of_day};
-use crate::runtime::tx_config;
+use crate::runtime::schedule::{
+    PowerCommand, PowerController, PowerInput, current_time_of_day, validate_night_window,
+};
+use crate::runtime::watch::{ReloadEvent, Reloader};
+use crate::runtime::{poll_config, tx_config};
 use crate::sensors::Snapshot;
 use crate::sensors::linux::PollConfig;
 use crate::tx::scheduler::TxMode;
 use crate::tx::slow::hold_noncritical;
 
 pub struct Engine {
+    reloader: Reloader,
     config: Config,
     pages: Pages,
     theme: Theme,
@@ -35,7 +41,9 @@ pub struct Engine {
     next_refresh: Instant,
     snapshots: LatestReceiver<Snapshot>,
     render_rx: Receiver<RenderEvent>,
-    _sensor_cfg_tx: Sender<PollConfig>,
+    reload_rx: Receiver<ReloadEvent>,
+    _dummy_reload_tx: Option<Sender<ReloadEvent>>,
+    sensor_cfg_tx: Sender<PollConfig>,
     frame_tx: LatestSender<FrameJob>,
     io_tx: Sender<IoCommand>,
     shutting_down: bool,
@@ -44,18 +52,24 @@ pub struct Engine {
 impl Engine {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
+        config_dir: PathBuf,
         config: Config,
         pages: Pages,
         theme: Theme,
         current_page: Option<String>,
         snapshots: LatestReceiver<Snapshot>,
         render_rx: Receiver<RenderEvent>,
+        reload_rx: Receiver<ReloadEvent>,
+        dummy_reload_tx: Option<Sender<ReloadEvent>>,
         sensor_cfg_tx: Sender<PollConfig>,
         frame_tx: LatestSender<FrameJob>,
         io_tx: Sender<IoCommand>,
     ) -> Self {
+        let mut reloader = Reloader::new(config_dir, config.clone(), pages.clone(), theme.clone());
+        reloader.set_current_page(current_page.as_deref());
         let power = PowerController::new(&config);
         Self {
+            reloader,
             config,
             pages,
             theme,
@@ -70,7 +84,9 @@ impl Engine {
             next_refresh: Instant::now(),
             snapshots,
             render_rx,
-            _sensor_cfg_tx: sensor_cfg_tx,
+            reload_rx,
+            _dummy_reload_tx: dummy_reload_tx,
+            sensor_cfg_tx,
             frame_tx,
             io_tx,
             shutting_down: false,
@@ -98,6 +114,11 @@ impl Engine {
                         }
                     }
                     Err(_) => break,
+                },
+                recv(self.reload_rx) -> message => {
+                    if let Ok(ReloadEvent::Reload) = message {
+                        self.handle_reload();
+                    }
                 },
                 recv(after(timeout)) -> _ => {}
             }
@@ -326,6 +347,7 @@ impl Engine {
             }
         };
         self.current_page = Some(resolved.clone());
+        self.reloader.set_current_page(Some(&resolved));
         if let Ok(commands) = self.power.apply(
             PowerInput::PageSelected,
             &self.config,
@@ -335,5 +357,35 @@ impl Engine {
         }
         self.render_current();
         Ok(format!("page {resolved}"))
+    }
+
+    fn handle_reload(&mut self) {
+        if !self.config.hot_reload {
+            return;
+        }
+        let outcome = self.reloader.reload();
+        for warning in &outcome.warnings {
+            eprintln!("kurobe: {warning}");
+        }
+        let mut new_config = outcome.config;
+        if let Some(warning) = enforce_panel_rotation(&mut new_config) {
+            eprintln!("kurobe: {warning}");
+        }
+        if let Some(warning) = validate_night_window(&new_config.night) {
+            eprintln!("kurobe: {warning}");
+        }
+        self.config = new_config;
+        self.pages = outcome.pages;
+        self.theme = outcome.theme;
+        self.current_page = outcome.current_page;
+        self.reloader.set_current_page(self.current_page.as_deref());
+        let _ = self.sensor_cfg_tx.send(poll_config(&self.config));
+        if outcome.display_invalidate {
+            let _ = self.io_tx.send(IoCommand::Invalidate);
+        }
+        if outcome.device_changed {
+            let _ = self.io_tx.send(IoCommand::Reconnect);
+        }
+        self.render_current();
     }
 }

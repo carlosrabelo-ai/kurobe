@@ -37,6 +37,7 @@ use crate::runtime::logind::LogindEvent;
 use crate::runtime::logind::LogindListener;
 use crate::runtime::schedule::validate_night_window;
 use crate::runtime::state::DaemonLock;
+use crate::runtime::watch::{ReloadEvent, ReloadWatcher};
 use crate::sensors::Snapshot;
 use crate::sensors::linux::PollConfig;
 use crate::tx::scheduler::TxConfig;
@@ -635,13 +636,35 @@ pub fn run_daemon(
         sensor_thread(source, poll, snapshot_tx, sensor_cfg_rx);
     });
 
+    let watcher = if config.hot_reload {
+        match ReloadWatcher::start(&config_dir) {
+            Ok(watcher) => Some(watcher),
+            Err(error) => {
+                eprintln!("kurobe: {error}");
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let (reload_rx, dummy_reload_tx) = match &watcher {
+        Some(watcher) => (watcher.receiver(), None),
+        None => {
+            let (tx, rx) = bounded::<ReloadEvent>(1);
+            (rx, Some(tx))
+        }
+    };
+
     let engine = Engine::new(
+        config_dir.clone(),
         config,
         pages,
         theme,
         current_page,
         snapshot_rx,
         render_rx,
+        reload_rx,
+        dummy_reload_tx,
         sensor_cfg_tx,
         frame_tx,
         io_tx.clone(),
@@ -727,6 +750,9 @@ pub fn run_daemon(
     let _ = render_handle.join();
     let _ = io_handle.join();
     let _ = sensor_handle.join();
+    if let Some(watcher) = watcher {
+        watcher.stop();
+    }
     #[cfg(target_os = "linux")]
     if let Some(listener) = logind_listener {
         listener.stop();

@@ -410,3 +410,58 @@ fn home_page_and_builtin_pages_start_correctly() {
     let (status, _stderr) = guard.stop_with_sigterm();
     assert_eq!(status.code(), Some(0));
 }
+
+#[test]
+fn hot_reload_updates_pages_live() {
+    let directory = tempfile::tempdir().unwrap();
+    let config_dir = directory.path().join("config");
+    let state_dir = directory.path().join("state");
+    let runtime_dir = directory.path().join("run");
+    fs::create_dir_all(&config_dir).unwrap();
+    let guard = DaemonGuard::spawn(&config_dir, &state_dir, &runtime_dir);
+    wait_for_endpoint(&runtime_dir);
+
+    assert_eq!(
+        exchange_control(&runtime_dir, "page alpha").unwrap(),
+        "ERR unknown page: alpha"
+    );
+
+    fs::write(
+        config_dir.join("pages.yaml"),
+        "pages:\n  - id: alpha\n    title: ALPHA\n  - id: beta\n    title: BETA\n",
+    )
+    .unwrap();
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut last_response = String::new();
+    let mut reloaded = false;
+    while Instant::now() < deadline {
+        match exchange_control(&runtime_dir, "page alpha") {
+            Ok(response) if response == "OK page alpha" => {
+                reloaded = true;
+                break;
+            }
+            Ok(response) => last_response = response,
+            Err(error) => last_response = error.to_string(),
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    assert!(
+        reloaded,
+        "hot reload did not pick up pages.yaml within 2 s; last response: {last_response}"
+    );
+    assert_eq!(
+        exchange_control(&runtime_dir, "page next").unwrap(),
+        "OK page beta"
+    );
+
+    #[cfg(unix)]
+    {
+        let (status, _stderr) = guard.stop_with_sigterm();
+        assert_eq!(status.code(), Some(0));
+    }
+    #[cfg(not(unix))]
+    {
+        guard.stop();
+    }
+}
