@@ -16,7 +16,9 @@ use kurobe::render::palette::{
     arc_color, bar_color, clamp01, heat_color, lerp_color, parse_color, scale_color, segment_color,
     spectrum_color,
 };
-use kurobe::render::text::{TextAlign, draw_text, glyph_rows, text_height, text_width};
+use kurobe::render::text::{
+    TextAlign, compact_label, draw_text, glyph_rows, text_height, text_width, truncate_to_width,
+};
 use kurobe::render::theme::{BUILTIN_THEMES, Theme, builtin_theme_yaml, load_theme};
 use kurobe::render::widgets::{resolve_bar, resolve_list_rows, spark_points};
 use kurobe::sensors::mock::mock_snapshot;
@@ -989,4 +991,24 @@ fn render_background_logo_scaling_and_missing_warning() {
         &mut images,
     );
     assert_eq!(images.warnings().len(), 1);
+}
+
+#[test]
+fn unicode_degree_middledot_and_truncation() {
+    let q = glyph_rows('?');
+    for ch in ['°', '·', '…', '–', '—'] {
+        assert_ne!(glyph_rows(ch), q, "expected dedicated glyph for {ch:?}");
+        assert!(glyph_rows(ch).iter().any(|&row| row != 0));
+    }
+    assert_eq!(truncate_to_width("HELLO", 1, 100), "HELLO");
+    assert_eq!(truncate_to_width("HELLO", 1, 0), "");
+    let truncated = truncate_to_width("192.168.0.123", 1, 50);
+    assert!(text_width(&truncated, 1) <= 50);
+    assert!(truncated.ends_with('…'));
+
+    let cpu = compact_label("Intel(R) Xeon(R) CPU E5-2650 v4 @ 2.20GHz", 1, 96);
+    assert!(text_width(&cpu, 1) <= 96);
+    assert!(!cpu.contains("(R)"));
+    assert!(!cpu.contains("@"));
+    assert!(cpu.contains("Xeon"));
 }

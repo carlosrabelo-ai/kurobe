@@ -106,13 +106,21 @@ pub enum TextAlign {
 }
 
 pub fn glyph_rows(c: char) -> [u8; 7] {
-    let code = c as u32;
-    let index = if (0x20..=0x7E).contains(&code) {
-        (code - 0x20) as usize
-    } else {
-        ('?' as u32 - 0x20) as usize
+    let columns = match c {
+        '°' => [0x00, 0x06, 0x09, 0x06, 0x00],
+        '·' => [0x00, 0x00, 0x18, 0x18, 0x00],
+        '…' => [0x40, 0x00, 0x40, 0x00, 0x40],
+        '–' | '—' => [0x08, 0x08, 0x08, 0x08, 0x08],
+        _ => {
+            let code = c as u32;
+            let index = if (0x20..=0x7E).contains(&code) {
+                (code - 0x20) as usize
+            } else {
+                ('?' as u32 - 0x20) as usize
+            };
+            FONT[index]
+        }
     };
-    let columns = FONT[index];
     let mut rows = [0u8; 7];
     for (row, value) in rows.iter_mut().enumerate() {
         let mut bits = 0u8;
@@ -137,6 +145,65 @@ pub fn text_width(text: &str, scale: u32) -> u32 {
 
 pub fn text_height(scale: u32) -> u32 {
     7 * scale.max(1)
+}
+
+pub fn truncate_to_width(text: &str, scale: u32, max_width: u32) -> String {
+    if max_width == 0 {
+        return String::new();
+    }
+    if text_width(text, scale) <= max_width {
+        return text.to_string();
+    }
+    let ellipsis = '…';
+    if text_width("…", scale) > max_width {
+        let mut out = String::new();
+        for ch in text.chars() {
+            let mut next = out.clone();
+            next.push(ch);
+            if text_width(&next, scale) > max_width {
+                break;
+            }
+            out = next;
+        }
+        return out;
+    }
+    let mut prefix = String::new();
+    for ch in text.chars() {
+        let mut candidate = prefix.clone();
+        candidate.push(ch);
+        candidate.push(ellipsis);
+        if text_width(&candidate, scale) > max_width {
+            break;
+        }
+        prefix.push(ch);
+    }
+    prefix.push(ellipsis);
+    prefix
+}
+
+pub fn compact_label(text: &str, scale: u32, max_width: u32) -> String {
+    if text_width(text, scale) <= max_width {
+        return text.to_string();
+    }
+    let base = match text.split_once(" @ ") {
+        Some((head, _)) => head,
+        None => text,
+    };
+    let stripped = base
+        .replace("(R)", "")
+        .replace("(TM)", "")
+        .replace("(tm)", "")
+        .replace("CPU ", "");
+    let mut cleaned = stripped.split_whitespace().collect::<Vec<_>>().join(" ");
+    if text_width(&cleaned, scale) > max_width {
+        for prefix in ["Intel ", "AMD "] {
+            if let Some(rest) = cleaned.strip_prefix(prefix) {
+                cleaned = rest.trim().to_string();
+                break;
+            }
+        }
+    }
+    truncate_to_width(&cleaned, scale, max_width)
 }
 
 pub fn draw_text(
