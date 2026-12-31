@@ -372,6 +372,7 @@ fn io_worker_away_shutdown_acknowledges_and_stops() {
     control
         .send(IoCommand::AwayShutdown {
             frame: Some(frame.clone()),
+            canvas: None,
             cfg: cfg.clone(),
             ack: ack_tx,
         })
@@ -405,6 +406,7 @@ fn io_worker_away_shutdown_acknowledges_and_stops() {
     control
         .send(IoCommand::AwayShutdown {
             frame: Some(tiny_frame(8)),
+            canvas: None,
             cfg: TxConfig::default(),
             ack: ack_tx,
         })

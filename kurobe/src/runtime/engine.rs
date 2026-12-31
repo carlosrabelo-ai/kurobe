@@ -9,9 +9,9 @@ use crate::config::validate::enforce_panel_rotation;
 use crate::gfx::rgb565::Rgb565Frame;
 use crate::gfx::rotate::Rotation;
 use crate::render::alert::AlertTinter;
-use crate::render::pages::{ImageCache, render_page};
+use crate::render::pages::{CANVAS_H, CANVAS_W, ImageCache, render_page_sized};
 use crate::render::theme::Theme;
-use crate::runtime::away::{AwayReason, away_frame, render_away};
+use crate::runtime::away::{AwayReason, render_away_sized};
 use crate::runtime::channels::{
     ControlCommand, ControlRequest, FrameJob, IoCommand, LatestReceiver, LatestSender, RenderEvent,
 };
@@ -46,6 +46,8 @@ pub struct Engine {
     sensor_cfg_tx: Sender<PollConfig>,
     frame_tx: LatestSender<FrameJob>,
     io_tx: Sender<IoCommand>,
+    target_w: u32,
+    target_h: u32,
     shutting_down: bool,
 }
 
@@ -89,6 +91,8 @@ impl Engine {
             sensor_cfg_tx,
             frame_tx,
             io_tx,
+            target_w: CANVAS_W,
+            target_h: CANVAS_H,
             shutting_down: false,
         }
     }
@@ -179,15 +183,22 @@ impl Engine {
             .update(&snapshot, &self.config.alerts.tint, self.config.refresh_s);
         let rotation =
             Rotation::from_degrees(self.config.display.rotate).unwrap_or(Rotation::Deg90);
-        let canvas = render_page(
+        let canvas = render_page_sized(
             &page,
             &snapshot,
             &self.theme,
             &self.config.layout,
             &tint,
             &mut self.images,
+            self.target_w,
+            self.target_h,
         );
-        let frame = Rgb565Frame::from_canvas(&canvas, rotation);
+        let frame_rot = if self.target_w == CANVAS_W && self.target_h == CANVAS_H {
+            rotation
+        } else {
+            Rotation::Deg0
+        };
+        let frame = Rgb565Frame::from_canvas(&canvas, frame_rot);
         self.frame_tx.send(FrameJob {
             frame,
             canvas: Some(canvas),
@@ -205,14 +216,21 @@ impl Engine {
         }
         let rotation =
             Rotation::from_degrees(self.config.display.rotate).unwrap_or(Rotation::Deg90);
-        let canvas = render_away(
+        let canvas = render_away_sized(
             &self.config.away,
             reason,
             &self.theme,
             &self.config.layout,
             &mut self.images,
+            self.target_w,
+            self.target_h,
         );
-        let frame = Rgb565Frame::from_canvas(&canvas, rotation);
+        let frame_rot = if self.target_w == CANVAS_W && self.target_h == CANVAS_H {
+            rotation
+        } else {
+            Rotation::Deg0
+        };
+        let frame = Rgb565Frame::from_canvas(&canvas, frame_rot);
         self.frame_tx.send(FrameJob {
             frame,
             canvas: Some(canvas),
@@ -246,7 +264,15 @@ impl Engine {
                 {
                     self.send_power(commands);
                 }
-                self.render_current();
+                self.render_current_with_critical(true);
+                true
+            }
+            RenderEvent::Resize(w, h) => {
+                if (w, h) != (self.target_w, self.target_h) && w > 0 && h > 0 {
+                    self.target_w = w;
+                    self.target_h = h;
+                    self.render_current_with_critical(true);
+                }
                 true
             }
             RenderEvent::Shutdown { reason, done } => {
@@ -258,23 +284,32 @@ impl Engine {
 
     fn handle_shutdown(&mut self, reason: AwayReason, done: Sender<()>) {
         self.shutting_down = true;
-        let frame = if self.config.away.enabled {
+        let (frame, canvas) = if self.config.away.enabled {
             let rotation =
                 Rotation::from_degrees(self.config.display.rotate).unwrap_or(Rotation::Deg90);
-            away_frame(
+            let canvas = render_away_sized(
                 &self.config.away,
                 reason,
                 &self.theme,
                 &self.config.layout,
-                rotation,
                 &mut self.images,
-            )
+                self.target_w,
+                self.target_h,
+            );
+            let frame_rot = if self.target_w == CANVAS_W && self.target_h == CANVAS_H {
+                rotation
+            } else {
+                Rotation::Deg0
+            };
+            let frame = Rgb565Frame::from_canvas(&canvas, frame_rot);
+            (Some(frame), Some(canvas))
         } else {
-            None
+            (None, None)
         };
         let (ack_tx, ack_rx) = bounded(1);
         let command = IoCommand::AwayShutdown {
             frame,
+            canvas,
             cfg: tx_config(&self.config),
             ack: ack_tx,
         };

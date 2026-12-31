@@ -74,6 +74,9 @@ pub trait DisplaySession: Send {
     fn disconnect(&mut self);
     fn is_connected(&self) -> bool;
     fn needs_flood(&self) -> bool;
+    fn target_dimensions(&self) -> (u32, u32) {
+        (480, 320)
+    }
     fn submit_frame(&mut self, frame: Rgb565Frame, critical: bool);
     fn submit_job(&mut self, job: FrameJob) {
         self.submit_frame(job.frame, job.critical);
@@ -365,6 +368,16 @@ impl DisplaySession for SerialSession {
             }
     }
 
+    fn target_dimensions(&self) -> (u32, u32) {
+        match self.backend.as_ref() {
+            Some(ActiveBackend::RevC(display)) => (
+                u32::from(display.model().width()),
+                u32::from(display.model().height()),
+            ),
+            Some(ActiveBackend::RevA(_)) | None => (480, 320),
+        }
+    }
+
     fn submit_frame(&mut self, frame: Rgb565Frame, critical: bool) {
         match self.backend.as_mut() {
             Some(ActiveBackend::RevA(transmitter)) => transmitter.submit_frame(frame, critical),
@@ -558,6 +571,7 @@ pub struct IoWorker {
     session: Box<dyn DisplaySession>,
     frames: LatestReceiver<FrameJob>,
     control: Receiver<IoCommand>,
+    resize_tx: Option<crossbeam_channel::Sender<RenderEvent>>,
     desired_brightness: u8,
     desired_panel_on: bool,
     connected: bool,
@@ -576,12 +590,18 @@ impl IoWorker {
             session,
             frames,
             control,
+            resize_tx: None,
             desired_brightness: initial_brightness,
             desired_panel_on: true,
             connected: false,
             next_connect_at: Instant::now(),
             reconnect_delay: Duration::from_secs(1),
         }
+    }
+
+    pub fn with_resize_sender(mut self, tx: crossbeam_channel::Sender<RenderEvent>) -> Self {
+        self.resize_tx = Some(tx);
+        self
     }
 
     fn mark_link_lost(&mut self) {
@@ -610,6 +630,11 @@ impl IoWorker {
         }
         if !ok {
             self.mark_link_lost();
+            return;
+        }
+        if let Some(tx) = &self.resize_tx {
+            let (w, h) = self.session.target_dimensions();
+            let _ = tx.send(RenderEvent::Resize(w, h));
         }
     }
 
@@ -653,11 +678,22 @@ impl IoWorker {
                 self.connected = false;
                 self.next_connect_at = Instant::now();
             }
-            IoCommand::AwayShutdown { frame, cfg, ack } => {
+            IoCommand::AwayShutdown {
+                frame,
+                canvas,
+                cfg,
+                ack,
+            } => {
                 if self.connected
                     && let Some(frame) = frame
                 {
-                    self.session.submit_frame(frame, true);
+                    let job = FrameJob {
+                        frame,
+                        canvas,
+                        critical: true,
+                        cfg: cfg.clone(),
+                    };
+                    self.session.submit_job(job);
                     match self.session.run_cycle(&cfg) {
                         Ok(_) => {}
                         Err(TransmitError::Display(_)) => self.mark_link_lost(),
@@ -811,7 +847,8 @@ pub fn run_daemon(
         frame_rx,
         io_rx,
         config.display.brightness,
-    );
+    )
+    .with_resize_sender(render_tx.clone());
     let io_handle = thread::spawn(move || worker.run());
 
     let poll = poll_config(&config);

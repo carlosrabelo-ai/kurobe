@@ -480,3 +480,14 @@ fn rev_c_large_diff_promotes_to_full_frame() {
     assert_eq!(writes[2], encode_display_bitmap_header(RevCModel::Inch5));
     assert_eq!(writes[writes.len() - 1], encode_query_status());
 }
+
+#[test]
+fn rev_c_canvas_native_800x480_copies_1to1() {
+    let mut canvas = Canvas::new(800, 480, Rgba::rgb(12, 34, 56)).unwrap();
+    canvas.put_pixel(799, 479, Rgba::rgb(201, 102, 53));
+    let bgra = canvas_to_rev_c_bgra(&canvas, RevCModel::Inch5);
+    assert_eq!(bgra.len(), 800 * 480 * 4);
+    assert_eq!(&bgra[0..4], &[56, 34, 12, 255]);
+    let last = (479 * 800 + 799) * 4;
+    assert_eq!(&bgra[last..last + 4], &[53, 102, 201, 255]);
+}

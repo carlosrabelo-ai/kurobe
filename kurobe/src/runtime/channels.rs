@@ -75,6 +75,7 @@ pub enum IoCommand {
     Reconnect,
     AwayShutdown {
         frame: Option<Rgb565Frame>,
+        canvas: Option<Canvas>,
         cfg: TxConfig,
         ack: Sender<()>,
     },
@@ -95,16 +96,19 @@ impl PartialEq for IoCommand {
             (
                 Self::AwayShutdown {
                     frame: left_frame,
+                    canvas: left_canvas,
                     cfg: left_cfg,
                     ack: left_ack,
                 },
                 Self::AwayShutdown {
                     frame: right_frame,
+                    canvas: right_canvas,
                     cfg: right_cfg,
                     ack: right_ack,
                 },
             ) => {
                 left_frame == right_frame
+                    && left_canvas == right_canvas
                     && left_cfg == right_cfg
                     && left_ack.same_channel(right_ack)
             }
@@ -137,6 +141,7 @@ pub enum RenderEvent {
     Control(ControlRequest),
     Away(AwayReason),
     AwayEnd,
+    Resize(u32, u32),
     Shutdown {
         reason: AwayReason,
         done: Sender<()>,
@@ -149,6 +154,7 @@ impl PartialEq for RenderEvent {
             (Self::Control(left), Self::Control(right)) => left == right,
             (Self::Away(left), Self::Away(right)) => left == right,
             (Self::AwayEnd, Self::AwayEnd) => true,
+            (Self::Resize(lw, lh), Self::Resize(rw, rh)) => lw == rw && lh == rh,
             (
                 Self::Shutdown {
                     reason: left_reason,

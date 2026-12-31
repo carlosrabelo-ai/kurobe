@@ -85,6 +85,15 @@ fn scale_bgra_nearest(src: &[[u8; 4]], src_w: usize, src_h: usize, model: RevCMo
 pub fn canvas_to_rev_c_bgra(canvas: &Canvas, model: RevCModel) -> Vec<u8> {
     let src_w = canvas.width() as usize;
     let src_h = canvas.height() as usize;
+    let panel_w = usize::from(model.width());
+    let panel_h = usize::from(model.height());
+    if src_w == panel_w && src_h == panel_h {
+        let mut out = Vec::with_capacity(panel_w * panel_h * 4);
+        for pixel in canvas.pixels() {
+            out.extend_from_slice(&[pixel.b, pixel.g, pixel.r, 255]);
+        }
+        return out;
+    }
     let mut src = Vec::with_capacity(src_w * src_h);
     for pixel in canvas.pixels() {
         src.push([pixel.b, pixel.g, pixel.r, 255]);
