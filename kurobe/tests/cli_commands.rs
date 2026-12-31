@@ -619,3 +619,46 @@ fn demo_cli_output_error_exits_1() {
     );
     assert!(stderr.contains(&expected), "stderr was: {stderr}");
 }
+
+#[test]
+fn cli_status_theme_and_on_roundtrip() {
+    use kurobe::runtime::control::DaemonStatus;
+
+    let directory = tempfile::tempdir().unwrap();
+    let config_dir = directory.path().join("config");
+    let state_dir = directory.path().join("state");
+    let runtime_dir = directory.path().join("run");
+    fs::create_dir_all(&config_dir).unwrap();
+    fs::write(
+        config_dir.join("config.yaml"),
+        "display:\n  device:\n    vid: 0x0000\n    pid: 0x0000\n",
+    )
+    .unwrap();
+    let bad_theme = run_cli(&["theme", ""]);
+    assert_eq!(bad_theme.status.code(), Some(2));
+    assert_eq!(
+        String::from_utf8_lossy(&bad_theme.stderr).trim(),
+        "kurobe: theme name must not be empty"
+    );
+
+    let _guard = DaemonGuard::spawn(&config_dir, &state_dir, &runtime_dir);
+    wait_for_daemon_ready(&runtime_dir);
+    let rt = runtime_dir.to_str().unwrap();
+
+    let off = run_cli(&["--runtime-dir", rt, "off"]);
+    assert_eq!(off.status.code(), Some(0));
+    let on = run_cli(&["--runtime-dir", rt, "on"]);
+    assert_eq!(on.status.code(), Some(0));
+    assert_eq!(String::from_utf8_lossy(&on.stdout).trim(), "on");
+
+    let theme = run_cli(&["--runtime-dir", rt, "theme", "ember"]);
+    assert_eq!(theme.status.code(), Some(0));
+    assert_eq!(String::from_utf8_lossy(&theme.stdout).trim(), "theme ember");
+
+    let status_out = run_cli(&["--runtime-dir", rt, "status"]);
+    assert_eq!(status_out.status.code(), Some(0));
+    let json = String::from_utf8_lossy(&status_out.stdout);
+    let status: DaemonStatus = serde_json::from_str(json.trim()).expect("valid status json");
+    assert!(status.panel_on);
+    assert_eq!(status.theme, "ember");
+}

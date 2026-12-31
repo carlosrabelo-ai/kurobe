@@ -27,7 +27,7 @@ use crate::sensors::Snapshot;
 use crate::sensors::mock::mock_snapshot;
 
 const CONTROL_TIMEOUT: Duration = Duration::from_secs(5);
-const CONTROL_MAX_RESPONSE_BYTES: usize = 512;
+const CONTROL_MAX_RESPONSE_BYTES: usize = 4096;
 
 #[derive(Parser, Debug)]
 #[command(
@@ -67,6 +67,12 @@ pub enum Command {
     Page(PageArgs),
     /// Turn the panel off
     Off,
+    /// Turn the panel on
+    On,
+    /// Switch active theme preset
+    Theme(ThemeArgs),
+    /// Print daemon status as JSON
+    Status,
 }
 
 #[derive(Args, Debug)]
@@ -103,6 +109,11 @@ pub struct BrightnessArgs {
 
 #[derive(Args, Debug)]
 pub struct PageArgs {
+    pub name: String,
+}
+
+#[derive(Args, Debug)]
+pub struct ThemeArgs {
     pub name: String,
 }
 
@@ -234,10 +245,7 @@ fn dispatch_control(cli: &Cli, request_line: &str) -> i32 {
     }
 }
 
-fn resolve_config_dir(cli: &Cli) -> PathBuf {
-    if let Some(dir) = &cli.config_dir {
-        return dir.clone();
-    }
+pub fn default_config_dir() -> PathBuf {
     #[cfg(target_os = "linux")]
     {
         if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME")
@@ -258,10 +266,7 @@ fn resolve_config_dir(cli: &Cli) -> PathBuf {
     PathBuf::from("kurobe")
 }
 
-fn resolve_state_dir(cli: &Cli) -> PathBuf {
-    if let Some(dir) = &cli.state_dir {
-        return dir.clone();
-    }
+pub fn default_state_dir() -> PathBuf {
     #[cfg(target_os = "linux")]
     {
         if let Ok(xdg) = std::env::var("XDG_STATE_HOME")
@@ -285,10 +290,7 @@ fn resolve_state_dir(cli: &Cli) -> PathBuf {
     PathBuf::from("kurobe-state")
 }
 
-fn resolve_runtime_dir(cli: &Cli) -> PathBuf {
-    if let Some(dir) = &cli.runtime_dir {
-        return dir.clone();
-    }
+pub fn default_runtime_dir() -> PathBuf {
     #[cfg(target_os = "linux")]
     {
         if let Ok(xdg) = std::env::var("XDG_RUNTIME_DIR")
@@ -307,6 +309,18 @@ fn resolve_runtime_dir(cli: &Cli) -> PathBuf {
     }
     #[allow(unreachable_code)]
     PathBuf::from("kurobe-run")
+}
+
+fn resolve_config_dir(cli: &Cli) -> PathBuf {
+    cli.config_dir.clone().unwrap_or_else(default_config_dir)
+}
+
+fn resolve_state_dir(cli: &Cli) -> PathBuf {
+    cli.state_dir.clone().unwrap_or_else(default_state_dir)
+}
+
+fn resolve_runtime_dir(cli: &Cli) -> PathBuf {
+    cli.runtime_dir.clone().unwrap_or_else(default_runtime_dir)
 }
 
 fn preview_snapshot(config: &Config, mock: bool) -> Snapshot {
@@ -381,6 +395,15 @@ pub fn run(cli: &Cli) -> i32 {
             dispatch_control(cli, &format!("page {}", args.name))
         }
         Command::Off => dispatch_control(cli, "off"),
+        Command::On => dispatch_control(cli, "on"),
+        Command::Theme(args) => {
+            if args.name.trim().is_empty() {
+                eprintln!("kurobe: theme name must not be empty");
+                return 2;
+            }
+            dispatch_control(cli, &format!("theme {}", args.name))
+        }
+        Command::Status => dispatch_control(cli, "status"),
     }
 }
 
