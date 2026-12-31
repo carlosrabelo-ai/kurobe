@@ -1,0 +1,14 @@
+[Unit]
+Description=kurobe system monitor daemon
+After=default.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/kurobe run
+Restart=on-failure
+RestartSec=2
+KillSignal=SIGTERM
+TimeoutStopSec=10
+
+[Install]
+WantedBy=default.target
