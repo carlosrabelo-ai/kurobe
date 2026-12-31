@@ -7,18 +7,20 @@ TARGET_DIR="${TARGET_DIR:-$REPO_ROOT/target}"
 BINARY_NAME="${BINARY_NAME:-kurobe}"
 CARGO="${CARGO:-cargo}"
 
-if [ -n "${PREFIX:-}" ]; then
-    PREFIX_DIR="$PREFIX"
-    USE_SUDO_USER=0
-else
-    if [ -n "${SUDO_USER:-}" ] && [ "$(id -u)" -eq 0 ]; then
-        PREFIX_DIR="$(getent passwd "$SUDO_USER" | cut -d: -f6)"
-    else
-        PREFIX_DIR="$HOME"
+user_home() {
+    if [ "$(id -u)" -eq 0 ] && [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != "root" ]; then
+        getent passwd "$SUDO_USER" | cut -d: -f6
+        return
     fi
-    USE_SUDO_USER=1
+    echo "$HOME"
+}
+
+UH="$(user_home)"
+if [ -n "${PREFIX:-}" ]; then
+    DEST_DIR="${PREFIX%/}/bin"
+else
+    DEST_DIR="$UH/.local/bin"
 fi
-DEST_DIR="$PREFIX_DIR/bin"
 DEST="$DEST_DIR/$BINARY_NAME"
 
 if [ ! -e "$DEST" ]; then
@@ -26,8 +28,15 @@ if [ ! -e "$DEST" ]; then
     exit 0
 fi
 
-if [ "$USE_SUDO_USER" -eq 1 ] && [ -n "${SUDO_USER:-}" ] && [ "$(id -u)" -eq 0 ]; then
-    sudo -u "$SUDO_USER" rm -f "$DEST"
+if [ "$(id -u)" -eq 0 ] && [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != "root" ]; then
+    case "$DEST_DIR" in
+        "$UH" | "$UH"/*)
+            sudo -u "$SUDO_USER" rm -f "$DEST"
+            ;;
+        *)
+            rm -f "$DEST"
+            ;;
+    esac
 elif [ -w "$(dirname "$DEST")" ]; then
     rm -f "$DEST"
 elif [ "$(id -u)" -eq 0 ]; then

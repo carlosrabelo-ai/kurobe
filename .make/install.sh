@@ -9,18 +9,20 @@ CARGO="${CARGO:-cargo}"
 
 SRC="$TARGET_DIR/release/$BINARY_NAME"
 
-if [ -n "${PREFIX:-}" ]; then
-    PREFIX_DIR="$PREFIX"
-    USE_SUDO_USER=0
-else
-    if [ -n "${SUDO_USER:-}" ] && [ "$(id -u)" -eq 0 ]; then
-        PREFIX_DIR="$(getent passwd "$SUDO_USER" | cut -d: -f6)"
-    else
-        PREFIX_DIR="$HOME"
+user_home() {
+    if [ "$(id -u)" -eq 0 ] && [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != "root" ]; then
+        getent passwd "$SUDO_USER" | cut -d: -f6
+        return
     fi
-    USE_SUDO_USER=1
+    echo "$HOME"
+}
+
+UH="$(user_home)"
+if [ -n "${PREFIX:-}" ]; then
+    DEST_DIR="${PREFIX%/}/bin"
+else
+    DEST_DIR="$UH/.local/bin"
 fi
-DEST_DIR="$PREFIX_DIR/bin"
 DEST="$DEST_DIR/$BINARY_NAME"
 
 if [ ! -x "$SRC" ]; then
@@ -29,11 +31,21 @@ if [ ! -x "$SRC" ]; then
     exit 1
 fi
 
-if [ "$USE_SUDO_USER" -eq 1 ] && [ -n "${SUDO_USER:-}" ] && [ "$(id -u)" -eq 0 ]; then
-    sudo -u "$SUDO_USER" install -D -m 755 "$SRC" "$DEST"
-elif [ -d "$DEST_DIR" ] && [ -w "$DEST_DIR" ]; then
-    install -D -m 755 "$SRC" "$DEST"
-elif [ ! -e "$DEST_DIR" ] && [ -w "$(dirname "$DEST_DIR")" ]; then
+check_dir="$DEST_DIR"
+while [ ! -e "$check_dir" ] && [ "$check_dir" != "/" ] && [ "$check_dir" != "." ]; do
+    check_dir="$(dirname "$check_dir")"
+done
+
+if [ "$(id -u)" -eq 0 ] && [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != "root" ]; then
+    case "$DEST_DIR" in
+        "$UH" | "$UH"/*)
+            sudo -u "$SUDO_USER" install -D -m 755 "$SRC" "$DEST"
+            ;;
+        *)
+            install -D -m 755 "$SRC" "$DEST"
+            ;;
+    esac
+elif [ -d "$check_dir" ] && [ -w "$check_dir" ]; then
     install -D -m 755 "$SRC" "$DEST"
 elif [ "$(id -u)" -eq 0 ]; then
     install -D -m 755 "$SRC" "$DEST"
