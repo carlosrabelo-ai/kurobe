@@ -3,6 +3,7 @@ pub mod config;
 pub mod demo;
 pub mod display;
 pub mod gfx;
+pub mod panel;
 pub mod protocol;
 pub mod protocol_rev_c;
 pub mod render;
