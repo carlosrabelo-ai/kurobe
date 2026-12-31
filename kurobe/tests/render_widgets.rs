@@ -1097,3 +1097,27 @@ fn main_card_draws_bar_tracks_when_metric_unavailable() {
     }
     assert!(border_pixels > 100);
 }
+
+#[test]
+fn render_page_sized_800x480_fills_native_canvas() {
+    use kurobe::render::pages::render_page_sized;
+
+    let pages = builtin_pages();
+    let overview = pages
+        .pages
+        .iter()
+        .find(|page| page.id == "overview")
+        .unwrap();
+    let snapshot = mock_snapshot(0);
+    let theme = Theme::default();
+    let layout = LayoutConfig::default();
+    let tint = AlertTinter::new().update(&snapshot, &AlertTint::default(), 10.0);
+    let mut images = ImageCache::new();
+    let canvas = render_page_sized(overview, &snapshot, &theme, &layout, &tint, &mut images, 800, 480);
+    assert_eq!(canvas.width(), 800);
+    assert_eq!(canvas.height(), 480);
+    assert!(region_has_non_background(&canvas, 14, 12, 320, 40));
+    assert!(region_has_non_background(&canvas, 50, 140, 340, 420));
+    // Cards must extend past x=740 across the full native width.
+    assert!(region_has_non_background(&canvas, 740, 24, 790, 456));
+}
