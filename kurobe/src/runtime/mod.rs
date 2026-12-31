@@ -9,8 +9,8 @@ pub mod watch;
 
 use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -69,11 +69,25 @@ pub fn poll_config(config: &Config) -> PollConfig {
     }
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DisplayState {
+    pub connected: bool,
+    pub model: Option<String>,
+    pub port: Option<String>,
+}
+
 pub trait DisplaySession: Send {
     fn try_connect(&mut self) -> bool;
     fn disconnect(&mut self);
     fn is_connected(&self) -> bool;
     fn needs_flood(&self) -> bool;
+    fn display_state(&self) -> DisplayState {
+        DisplayState {
+            connected: self.is_connected(),
+            model: None,
+            port: None,
+        }
+    }
     fn target_dimensions(&self) -> (u32, u32) {
         (480, 320)
     }
@@ -103,6 +117,8 @@ pub struct SerialSession {
     source_rotate: u16,
     needs_flood: bool,
     backend: Option<ActiveBackend>,
+    connected_port: Option<String>,
+    connected_model: Option<String>,
     printed_warnings: HashSet<String>,
     waiting_printed: bool,
     last_wake_at: Option<Instant>,
@@ -131,6 +147,8 @@ impl SerialSession {
             source_rotate,
             needs_flood,
             backend: None,
+            connected_port: None,
+            connected_model: None,
             printed_warnings: HashSet::new(),
             waiting_printed: false,
             last_wake_at: None,
@@ -179,13 +197,14 @@ impl SerialSession {
         match Transmitter::connect(display, self.brightness_percent) {
             Ok(transmitter) => {
                 let revision = transmitter.revision();
+                let port_str = port.path.display().to_string();
+                let model_str = format!("turzx-rev-a ({revision})");
                 self.backend = Some(ActiveBackend::RevA(transmitter));
+                self.connected_port = Some(port_str.clone());
+                self.connected_model = Some(model_str);
                 self.needs_flood = false;
                 self.waiting_printed = false;
-                eprintln!(
-                    "kurobe: display: connected on {} (turzx-rev-a, {revision})",
-                    port.path.display()
-                );
+                eprintln!("kurobe: display: connected on {port_str} (turzx-rev-a, {revision})");
                 true
             }
             Err(error) => {
@@ -242,14 +261,14 @@ impl SerialSession {
         ) {
             Ok(display) => {
                 let model_name = display.model().name();
+                let port_str = port.path.display().to_string();
                 self.backend = Some(ActiveBackend::RevC(display));
+                self.connected_port = Some(port_str.clone());
+                self.connected_model = Some(format!("turzx-rev-c {model_name}"));
                 self.needs_flood = false;
                 self.waiting_printed = false;
                 self.rev_c_waited_for_companion = false;
-                eprintln!(
-                    "kurobe: display: connected on {} (turzx-rev-c {model_name})",
-                    port.path.display()
-                );
+                eprintln!("kurobe: display: connected on {port_str} (turzx-rev-c {model_name})");
                 true
             }
             Err(error) => {
@@ -348,6 +367,8 @@ impl DisplaySession for SerialSession {
         if let Some(ActiveBackend::RevA(transmitter)) = self.backend.take() {
             self.needs_flood = self.needs_flood || transmitter.needs_flood();
         }
+        self.connected_port = None;
+        self.connected_model = None;
         self.waiting_printed = false;
         self.rev_c_waited_for_companion = false;
     }
@@ -375,6 +396,14 @@ impl DisplaySession for SerialSession {
                 u32::from(display.model().height()),
             ),
             Some(ActiveBackend::RevA(_)) | None => (480, 320),
+        }
+    }
+
+    fn display_state(&self) -> DisplayState {
+        DisplayState {
+            connected: self.is_connected(),
+            model: self.connected_model.clone(),
+            port: self.connected_port.clone(),
         }
     }
 
@@ -572,6 +601,7 @@ pub struct IoWorker {
     frames: LatestReceiver<FrameJob>,
     control: Receiver<IoCommand>,
     resize_tx: Option<crossbeam_channel::Sender<RenderEvent>>,
+    display_state: Option<Arc<Mutex<DisplayState>>>,
     desired_brightness: u8,
     desired_panel_on: bool,
     connected: bool,
@@ -591,6 +621,7 @@ impl IoWorker {
             frames,
             control,
             resize_tx: None,
+            display_state: None,
             desired_brightness: initial_brightness,
             desired_panel_on: true,
             connected: false,
@@ -604,17 +635,33 @@ impl IoWorker {
         self
     }
 
+    pub fn with_display_state(mut self, state: Arc<Mutex<DisplayState>>) -> Self {
+        self.display_state = Some(state);
+        self
+    }
+
+    fn publish_display_state(&self) {
+        if let Some(shared) = &self.display_state {
+            let snapshot = self.session.display_state();
+            if let Ok(mut guard) = shared.lock() {
+                *guard = snapshot;
+            }
+        }
+    }
+
     fn mark_link_lost(&mut self) {
         if self.connected || self.session.is_connected() {
             self.session.disconnect();
         }
         self.connected = false;
+        self.publish_display_state();
         eprintln!("kurobe: display link lost; reconnecting");
         self.next_connect_at = Instant::now() + self.reconnect_delay;
     }
 
     fn try_connect_and_apply(&mut self, now: Instant) {
         if !self.session.try_connect() {
+            self.publish_display_state();
             self.next_connect_at = now + self.reconnect_delay;
             return;
         }
@@ -632,6 +679,7 @@ impl IoWorker {
             self.mark_link_lost();
             return;
         }
+        self.publish_display_state();
         if let Some(tx) = &self.resize_tx {
             let (w, h) = self.session.target_dimensions();
             let _ = tx.send(RenderEvent::Resize(w, h));
@@ -676,6 +724,7 @@ impl IoWorker {
             IoCommand::Reconnect => {
                 self.session.disconnect();
                 self.connected = false;
+                self.publish_display_state();
                 self.next_connect_at = Instant::now();
             }
             IoCommand::AwayShutdown {
@@ -704,7 +753,10 @@ impl IoWorker {
                 }
                 let _ = ack.send(());
             }
-            IoCommand::Stop => return false,
+            IoCommand::Stop => {
+                self.publish_display_state();
+                return false;
+            }
         }
         true
     }
@@ -835,6 +887,7 @@ pub fn run_daemon(
         );
     }
 
+    let display_state = Arc::new(Mutex::new(DisplayState::default()));
     let session = SerialSession::new(
         &config.display.device,
         config.display.flood_bytes,
@@ -848,7 +901,8 @@ pub fn run_daemon(
         io_rx,
         config.display.brightness,
     )
-    .with_resize_sender(render_tx.clone());
+    .with_resize_sender(render_tx.clone())
+    .with_display_state(Arc::clone(&display_state));
     let io_handle = thread::spawn(move || worker.run());
 
     let poll = poll_config(&config);
@@ -889,7 +943,8 @@ pub fn run_daemon(
         sensor_cfg_tx,
         frame_tx,
         io_tx.clone(),
-    );
+    )
+    .with_runtime_state(runtime_dir.clone(), Arc::clone(&display_state));
     let render_handle = thread::spawn(move || engine.run());
 
     #[cfg(target_os = "linux")]
@@ -983,6 +1038,7 @@ pub fn run_daemon(
     if let Err(error) = clear_running(&flag_path) {
         eprintln!("kurobe: {error}");
     }
+    let _ = std::fs::remove_file(runtime_dir.join("preview.png"));
     drop(lock);
     0
 }

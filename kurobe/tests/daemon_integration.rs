@@ -465,3 +465,72 @@ fn hot_reload_updates_pages_live() {
         guard.stop();
     }
 }
+
+#[test]
+fn daemon_serves_status_theme_on_and_snapshot() {
+    use kurobe::runtime::control::DaemonStatus;
+
+    let temp = tempfile::tempdir().unwrap();
+    let config_dir = temp.path().join("cfg");
+    let state_dir = temp.path().join("state");
+    let runtime_dir = temp.path().join("run");
+    fs::create_dir_all(&config_dir).unwrap();
+    fs::write(
+        config_dir.join("config.yaml"),
+        "display:\n  device:\n    vid: 0x0000\n    pid: 0x0000\n",
+    )
+    .unwrap();
+    let guard = DaemonGuard::spawn(&config_dir, &state_dir, &runtime_dir);
+    wait_for_endpoint(&runtime_dir);
+
+    assert_eq!(exchange_control(&runtime_dir, "off").unwrap(), "OK off");
+    let raw = exchange_control(&runtime_dir, "status").unwrap();
+    let json = raw
+        .strip_prefix("OK ")
+        .expect("status should start with OK ");
+    let status: DaemonStatus = serde_json::from_str(json).expect("valid DaemonStatus json");
+    assert!(!status.panel_on);
+    assert_eq!(status.theme, "default");
+    assert!(status.themes.contains(&"nebula".to_string()));
+    assert!(!status.display_connected);
+
+    assert_eq!(exchange_control(&runtime_dir, "on").unwrap(), "OK on");
+    assert_eq!(
+        exchange_control(&runtime_dir, "theme nebula").unwrap(),
+        "OK theme nebula"
+    );
+    assert_eq!(
+        exchange_control(&runtime_dir, "theme nope").unwrap(),
+        "ERR unknown theme: nope"
+    );
+
+    let raw = exchange_control(&runtime_dir, "status").unwrap();
+    let json = raw.strip_prefix("OK ").unwrap();
+    let status: DaemonStatus = serde_json::from_str(json).unwrap();
+    assert!(status.panel_on);
+    assert_eq!(status.theme, "nebula");
+
+    let snap = exchange_control(&runtime_dir, "snapshot").unwrap();
+    let snap_path = snap
+        .strip_prefix("OK ")
+        .expect("snapshot should start with OK ");
+    let path = Path::new(snap_path);
+    assert!(path.exists(), "snapshot file should exist at {snap_path}");
+    let decoded = kurobe::gfx::png::read_png(path).expect("valid preview png");
+    assert_eq!(decoded.width(), 480);
+    assert_eq!(decoded.height(), 320);
+
+    #[cfg(unix)]
+    {
+        let (exit_status, _stderr) = guard.stop_with_sigterm();
+        assert_eq!(exit_status.code(), Some(0));
+        assert!(
+            !path.exists(),
+            "preview.png should be cleaned up on shutdown"
+        );
+    }
+    #[cfg(not(unix))]
+    {
+        guard.stop();
+    }
+}
