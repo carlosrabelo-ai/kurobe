@@ -275,7 +275,9 @@ pub fn render_page(
     tint: &AlertOutput,
     images: &mut ImageCache,
 ) -> Canvas {
-    render_page_sized(page, snapshot, theme, layout, tint, images, CANVAS_W, CANVAS_H)
+    render_page_sized(
+        page, snapshot, theme, layout, tint, images, CANVAS_W, CANVAS_H,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]

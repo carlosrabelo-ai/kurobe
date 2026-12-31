@@ -1113,7 +1113,16 @@ fn render_page_sized_800x480_fills_native_canvas() {
     let layout = LayoutConfig::default();
     let tint = AlertTinter::new().update(&snapshot, &AlertTint::default(), 10.0);
     let mut images = ImageCache::new();
-    let canvas = render_page_sized(overview, &snapshot, &theme, &layout, &tint, &mut images, 800, 480);
+    let canvas = render_page_sized(
+        overview,
+        &snapshot,
+        &theme,
+        &layout,
+        &tint,
+        &mut images,
+        800,
+        480,
+    );
     assert_eq!(canvas.width(), 800);
     assert_eq!(canvas.height(), 480);
     assert!(region_has_non_background(&canvas, 14, 12, 320, 40));

@@ -676,11 +676,7 @@ fn draw_stats_card(
         }
         if let Some(side) = &footer.right {
             let resolved = resolve_text(&side.text, lookup, theme);
-            let marker_space = if side.marker.is_some() {
-                arrow_step
-            } else {
-                0
-            };
+            let marker_space = if side.marker.is_some() { arrow_step } else { 0 };
             let group_width = text_width(&resolved.text, bs) + marker_space;
             let mut x = right.saturating_sub(group_width);
             if let Some(marker) = side.marker {
