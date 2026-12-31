@@ -13,6 +13,7 @@ Daemon e CLI de monitoramento de sistema multiplataforma para displays USB IPS T
 - Agenda noturna de escurecimento/desligamento e tela crítica de away em bloqueio, suspensão ou encerramento
 - Preview e demo sintético headless pela CLI sem necessidade de hardware
 - Canal de controle local via Unix socket no Linux ou loopback TCP com token no Windows, além de serviço user do systemd no Linux
+- Painel de controle de tamanho fixo e ícone de bandeja opcionais (`kurobe-panel`), compilados separadamente via feature `panel`
 
 ## Pré-requisitos
 
@@ -30,7 +31,9 @@ Daemon e CLI de monitoramento de sistema multiplataforma para displays USB IPS T
 git clone https://github.com/carlosrabelo-ai/kurobe.git
 cd kurobe
 make build-linux       # Release Linux -> target/release/kurobe
+make build-panel-linux # Painel de controle + bandeja opcionais -> target/release/kurobe-panel
 make build-windows     # Release Windows -> target/release/kurobe.exe (requer toolchain cruzada)
+make build-panel-windows # Painel Windows opcional -> target/release/kurobe-panel.exe
 ```
 
 ### Instalação
@@ -77,6 +80,12 @@ kurobe page gpu
 kurobe page next
 kurobe page prev
 kurobe off
+kurobe on
+kurobe theme nebula
+kurobe status
+
+# Painel gráfico opcional e bandeja do sistema (após make build-panel)
+make run-panel
 ```
 
 Os comandos de controle nunca acessam o display diretamente; eles se conectam ao endpoint local do daemon (Unix socket `control.sock` no Linux, endereço TCP de loopback e token bearer de 32 caracteres hexadecimais em `control.addr` no Windows) e funcionam mesmo com o painel desconectado.
@@ -142,9 +151,13 @@ specs/                   # Especificações arquiteturais
 make build             # Build de debug em target/debug/kurobe
 make build-linux       # Build de release em target/release/kurobe
 make build-windows     # Cross-build de release Windows em target/release/kurobe.exe
+make build-panel       # Build de debug de kurobe-panel em target/debug/kurobe-panel
+make build-panel-linux # Build de release de kurobe-panel em target/release/kurobe-panel
+make build-panel-windows # Cross-build de release Windows kurobe-panel.exe
+make run-panel         # Executa o binário debug kurobe-panel
 make test              # Executa cargo test
 make quality           # Formatação, clippy e testes
-make install           # Instala o binário em ~/.local/bin
+make install           # Instala kurobe (e kurobe-panel se compilado) em ~/.local/bin
 make uninstall         # Remove de ~/.local/bin
 make install-system    # Instala o binário em /usr/local/bin
 make uninstall-system  # Remove de /usr/local/bin

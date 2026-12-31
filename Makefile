@@ -2,7 +2,7 @@ MAKEFLAGS += --no-print-directory
 
 .DEFAULT_GOAL := help
 
-.PHONY: build build-linux build-windows check clean deb fmt help install install-system lint quality run setup test uninstall uninstall-system
+.PHONY: build build-linux build-panel build-panel-linux build-panel-windows build-windows check clean deb fmt help install install-system lint quality run run-panel setup test uninstall uninstall-system
 
 help: ## Show available targets
 	@$(MAKE) -C kurobe help
@@ -19,8 +19,20 @@ build-linux: ## Release build for Linux into target/release/
 build-windows: ## Release build for Windows into target/release/ (requires cross toolchain)
 	@$(MAKE) -C kurobe build-windows
 
+build-panel: ## Debug build of kurobe-panel (control panel + tray)
+	@$(MAKE) -C kurobe build-panel
+
+build-panel-linux: ## Release build of kurobe-panel for Linux
+	@$(MAKE) -C kurobe build-panel-linux
+
+build-panel-windows: ## Release build of kurobe-panel for Windows (requires cross toolchain)
+	@$(MAKE) -C kurobe build-panel-windows
+
 run: ## Run debug binary
 	@$(MAKE) -C kurobe run
+
+run-panel: ## Run debug kurobe-panel binary
+	@$(MAKE) -C kurobe run-panel
 
 test: ## Run cargo test
 	@$(MAKE) -C kurobe test

@@ -92,14 +92,54 @@ kurobe page prev
 
 ### `off`
 
-Turns the panel off until woken by `kurobe page <...>` or `kurobe brightness <...>`:
+Turns the panel off until woken by `kurobe on`, `kurobe page <...>`, or `kurobe brightness <...>`:
 
 ```bash
 kurobe off
 # stdout: off
 ```
 
-`brightness`, `page`, and `off` never read config files, sensors, or serial ports; they communicate solely with the local control endpoint.
+### `on`
+
+Turns the panel back on without changing the current page or brightness:
+
+```bash
+kurobe on
+# stdout: on
+```
+
+### `theme <name>`
+
+Switches the active theme preset on the running daemon:
+
+```bash
+kurobe theme nebula
+# stdout: theme nebula
+```
+
+### `status`
+
+Prints the daemon's current status as JSON (active page, available pages, brightness, panel power state, active theme, available themes, and display connection metadata):
+
+```bash
+kurobe status
+```
+
+`brightness`, `page`, `off`, `on`, `theme`, and `status` never read config files, sensors, or serial ports; they communicate solely with the local control endpoint.
+
+## Control Panel and System Tray (`kurobe-panel`)
+
+The optional `kurobe-panel` binary (built with `--features panel` via `make build-panel` or `make build-panel-linux`) provides a fixed-size (`380×540`) control panel window and system tray icon (`ksni` StatusNotifierItem on Linux, Win32 tray icon on Windows):
+
+| Option | Description |
+| --- | --- |
+| `--config-dir <DIR>` | Override configuration directory |
+| `--state-dir <DIR>` | Override state directory |
+| `--runtime-dir <DIR>` | Override runtime directory |
+| `--minimized` | Start hidden in the system tray |
+| `--no-autostart` | Do not automatically start `kurobe run` if no daemon is running |
+
+Closing the window hides it to the tray and pauses thumbnail snapshots (`<runtime-dir>/preview.png`); use **Sair** in the footer or tray menu to exit completely (stopping the daemon only if `kurobe-panel` started it).
 
 ## Output Naming and Dimensions
 
@@ -150,7 +190,7 @@ The daemon listens on a platform-specific local endpoint inside `--runtime-dir`,
 
   Every Windows request line must be prefixed with the token and a single space: `<token> <command>\n` (maximum `512` bytes total, `256` bytes for the command payload after the token).
 
-Server timeouts are `1 s` for read/write; client timeouts are `5 s` (response read limit `512` bytes). Any stale endpoint file is replaced on startup and deleted on clean shutdown.
+Server timeouts are `1 s` for read/write; client timeouts are `5 s` (response read limit `4096` bytes). Any stale endpoint file is replaced on startup and deleted on clean shutdown.
 
 ### Requests and Responses
 
@@ -159,6 +199,10 @@ Server timeouts are `1 s` for read/write; client timeouts are `5 s` (response re
 | `brightness <0-100>` | `OK brightness <0-100>\n` |
 | `page <name\|next\|prev>` | `OK page <resolved-id>\n` |
 | `off` | `OK off\n` |
+| `on` | `OK on\n` |
+| `theme <name>` | `OK theme <name>\n` |
+| `status` | `OK <json>\n` |
+| `snapshot` | `OK <path-to-preview.png>\n` |
 
 Error responses use `ERR <message>\n`:
 

@@ -13,6 +13,7 @@ Cross-platform system monitor daemon and CLI for TURZX / Turing 3.5" IPS USB dis
 - Night dimming/off schedule and critical away screen on lock, sleep, or shutdown
 - Headless CLI preview and synthetic demo rendering without display hardware
 - Local control channel via Unix socket on Linux or loopback TCP token on Windows, plus a Linux systemd user service
+- Optional fixed-size control panel and system tray icon (`kurobe-panel`) built separately behind the `panel` feature
 
 ## Prerequisites
 
@@ -30,7 +31,9 @@ Cross-platform system monitor daemon and CLI for TURZX / Turing 3.5" IPS USB dis
 git clone https://github.com/carlosrabelo-ai/kurobe.git
 cd kurobe
 make build-linux       # Linux release -> target/release/kurobe
+make build-panel-linux # Optional control panel + tray -> target/release/kurobe-panel
 make build-windows     # Windows release -> target/release/kurobe.exe (cross toolchain required)
+make build-panel-windows # Optional Windows control panel -> target/release/kurobe-panel.exe
 ```
 
 ### Install
@@ -77,6 +80,12 @@ kurobe page gpu
 kurobe page next
 kurobe page prev
 kurobe off
+kurobe on
+kurobe theme nebula
+kurobe status
+
+# Optional GUI control panel and system tray (after make build-panel)
+make run-panel
 ```
 
 Control commands never touch the display directly; they connect to the local daemon control endpoint (`control.sock` Unix socket on Linux, `control.addr` loopback TCP address and 32-hex bearer token on Windows) and work even while the panel is disconnected.
@@ -142,9 +151,13 @@ specs/                   # Architectural specifications
 make build             # Debug build into target/debug/kurobe
 make build-linux       # Release build into target/release/kurobe
 make build-windows     # Cross-build Windows release into target/release/kurobe.exe
+make build-panel       # Debug build of kurobe-panel into target/debug/kurobe-panel
+make build-panel-linux # Release build of kurobe-panel into target/release/kurobe-panel
+make build-panel-windows # Cross-build Windows kurobe-panel.exe
+make run-panel         # Run debug kurobe-panel binary
 make test              # Run cargo test
 make quality           # Format, clippy, and test
-make install           # Install binary to ~/.local/bin
+make install           # Install kurobe (and kurobe-panel if built) to ~/.local/bin
 make uninstall         # Remove from ~/.local/bin
 make install-system    # Install binary to /usr/local/bin
 make uninstall-system  # Remove from /usr/local/bin

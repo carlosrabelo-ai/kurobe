@@ -23,25 +23,36 @@ else
 fi
 DEST="$DEST_DIR/$BINARY_NAME"
 
-if [ ! -e "$DEST" ]; then
-    echo "Not installed: $DEST"
-    exit 0
-fi
+remove_binary() {
+    local dest="$1"
+    if [ ! -e "$dest" ]; then
+        echo "Not installed: $dest"
+        return
+    fi
 
-if [ "$(id -u)" -eq 0 ] && [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != "root" ]; then
-    case "$DEST_DIR" in
-        "$UH" | "$UH"/*)
-            sudo -u "$SUDO_USER" rm -f "$DEST"
-            ;;
-        *)
-            rm -f "$DEST"
-            ;;
-    esac
-elif [ -w "$(dirname "$DEST")" ]; then
-    rm -f "$DEST"
-elif [ "$(id -u)" -eq 0 ]; then
-    rm -f "$DEST"
-else
-    sudo rm -f "$DEST"
+    if [ "$(id -u)" -eq 0 ] && [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != "root" ]; then
+        case "$DEST_DIR" in
+            "$UH" | "$UH"/*)
+                sudo -u "$SUDO_USER" rm -f "$dest"
+                ;;
+            *)
+                rm -f "$dest"
+                ;;
+        esac
+    elif [ -w "$(dirname "$dest")" ]; then
+        rm -f "$dest"
+    elif [ "$(id -u)" -eq 0 ]; then
+        rm -f "$dest"
+    else
+        sudo rm -f "$dest"
+    fi
+    echo "Removed $dest"
+}
+
+remove_binary "$DEST"
+
+PANEL_BINARY_NAME="${PANEL_BINARY_NAME:-kurobe-panel}"
+PANEL_DEST="$DEST_DIR/$PANEL_BINARY_NAME"
+if [ -e "$PANEL_DEST" ]; then
+    remove_binary "$PANEL_DEST"
 fi
-echo "Removed $DEST"
